@@ -29,6 +29,7 @@ from common import (
     save_secrets,
 )
 from depth_engine import generate_project_depth_maps
+from preflight import run_preflight
 from render_video import render_project
 from sfx_engine import build_sfx_track
 from subtitle_engine import SUBTITLE_STYLES, render_preview_png
@@ -123,6 +124,8 @@ def make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/project":
                     _, proj = load_project(state.project_dir)
                     self._send_json(proj)
+                elif path == "/api/preflight":
+                    self._send_json(run_preflight(state.project_dir))
                 elif path == "/api/providers":
                     self._send_json(
                         {

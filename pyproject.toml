@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nanovideobananoskill"
+version = "2.1.0"
+description = "End-to-end story-to-video skill & Studio Web UI for Google Antigravity powered by Nano Banana 3, Depth-Anything-V2 2.5D, multi-provider TTS, CC0 SFX/BGM, and animated subtitles."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "hrantm400" }]
+keywords = ["antigravity", "nano-banana-3", "2.5d-parallax", "video-generation", "tts", "subtitles", "depth-anything"]
+dependencies = [
+  "pillow>=10.0.0",
+  "numpy>=1.24.0",
+  "opencv-python>=4.8.0",
+  "edge-tts>=6.1.0",
+]
+
+[project.optional-dependencies]
+depth = ["onnxruntime>=1.19.0"]
+dev = ["pytest>=8.0.0"]
+
+[project.urls]
+Homepage = "https://github.com/hrantm400/nanovideobananoskill"
+Repository = "https://github.com/hrantm400/nanovideobananoskill"
+
+[project.scripts]
+nvb-init = "nanovideobananoskill.cli:init_main"
+nvb-tts = "nanovideobananoskill.cli:tts_main"
+nvb-depth = "nanovideobananoskill.cli:depth_main"
+nvb-bgm = "nanovideobananoskill.cli:bgm_main"
+nvb-sfx = "nanovideobananoskill.cli:sfx_main"
+nvb-preflight = "nanovideobananoskill.cli:preflight_main"
+nvb-verify = "nanovideobananoskill.cli:verify_main"
+nvb-render = "nanovideobananoskill.cli:render_main"
+nvb-studio = "nanovideobananoskill.cli:studio_main"
+
+[tool.setuptools.packages.find]
+include = ["nanovideobananoskill*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "scripts"]

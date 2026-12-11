@@ -117,6 +117,23 @@
   .badge-ok { color: var(--ok); font-weight: 600; }
   .badge-warn { color: var(--warn); font-weight: 600; }
   audio { width: 100%; height: 34px; margin-top: 6px; }
+  .qa-pill {
+    cursor: pointer; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    border: 1px solid rgba(52,211,153,0.4); background: rgba(52,211,153,0.14); color: var(--ok);
+  }
+  .qa-pill.warn { border-color: rgba(251,191,36,0.45); background: rgba(251,191,36,0.14); color: #fcd34d; }
+  .qa-pill.err { border-color: rgba(248,113,113,0.45); background: rgba(248,113,113,0.16); color: var(--warn); }
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(5,7,13,0.72); backdrop-filter: blur(6px);
+    display: none; align-items: center; justify-content: center; z-index: 200;
+  }
+  .modal-card {
+    width: min(620px, 92vw); max-height: 82vh; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,0.75);
+  }
+  .qa-item { padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; font-size: 13px; border: 1px solid var(--border); background: var(--panel-2); }
+  .qa-item.err { border-color: rgba(248,113,113,0.45); }
+  .qa-item.warn { border-color: rgba(251,191,36,0.4); }
 </style>
 </head>
 <body>
@@ -127,6 +144,7 @@
     <span id="projectTitle" style="font-size:13px;color:var(--muted);font-weight:500;">Loading...</span>
   </div>
   <div class="toolbar">
+    <button id="btnPreflight">Preflight QA</button>
     <button id="btnSave">Save</button>
     <button id="btnDepth">Depth Maps</button>
     <button class="accent2" id="btnGenTTS">Voice</button>
@@ -161,6 +179,7 @@
       <video id="finalPlayer" controls style="display:none;"></video>
     </div>
     <div class="status-bar">
+      <span id="qaBadge" class="qa-pill">QA ...</span>
       <span id="statusText">Ready.</span>
       <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
       <a id="dlMp4" href="#" target="_blank" style="color:var(--accent);text-decoration:none;display:none;">MP4</a>
@@ -178,6 +197,16 @@
     <div class="scroll" id="tabBody"></div>
   </section>
 </main>
+
+<div class="modal-bg" id="qaModal">
+  <div class="modal-card">
+    <div class="col-head">
+      <span id="qaModalTitle">Preflight QA Report</span>
+      <button id="btnCloseQa" style="padding:4px 10px;">Close</button>
+    </div>
+    <div class="scroll" id="qaModalBody"></div>
+  </div>
+</div>
 
 <script>
 let project = null;
@@ -484,7 +513,37 @@ function renderInspector() {
 
 async function saveProject() {
   await api("/api/project", "POST", project);
+  refreshPreflight(false);
 }
+
+async function refreshPreflight(openModal = false) {
+  try {
+    const qa = await api("/api/preflight");
+    const badge = $("qaBadge");
+    badge.className = "qa-pill" + (!qa.ready ? " err" : (qa.summary.warnings > 0 ? " warn" : ""));
+    badge.textContent = !qa.ready
+      ? `QA Blocked (${qa.summary.errors} err)`
+      : (qa.summary.warnings > 0 ? `QA ${qa.score} · ${qa.summary.warnings} warn` : `QA ${qa.score} · Ready`);
+    if (openModal) {
+      $("qaModalTitle").textContent = `Preflight QA · Score ${qa.score}/100 (${qa.summary.scenes} scenes · ${qa.summary.duration}s)`;
+      const body = $("qaModalBody");
+      const rows = [];
+      (qa.errors || []).forEach(e => rows.push(`<div class="qa-item err"><b style="color:var(--warn);">ERROR · ${e.code}</b>${e.scene_id?` [${e.scene_id}]`:""}<div class="hint" style="color:var(--text);margin-top:4px;">${e.message}</div></div>`));
+      (qa.warnings || []).forEach(w => rows.push(`<div class="qa-item warn"><b style="color:#fcd34d;">WARN · ${w.code}</b>${w.scene_id?` [${w.scene_id}]`:""}<div class="hint" style="color:var(--text);margin-top:4px;">${w.message}</div></div>`));
+      (qa.info || []).forEach(n => rows.push(`<div class="qa-item"><b style="color:var(--accent-2);">INFO · ${n.code}</b><div class="hint" style="margin-top:4px;">${n.message}</div></div>`));
+      if (!rows.length) rows.push(`<div class="qa-item"><b style="color:var(--ok);">ALL CHECKS PASSED</b><div class="hint" style="margin-top:4px;">Assets, depth maps, narration sync, safe zones, and audio tracks look clean.</div></div>`);
+      body.innerHTML = rows.join("");
+      $("qaModal").style.display = "flex";
+    }
+  } catch (e) {
+    $("qaBadge").textContent = "QA Error";
+  }
+}
+
+$("qaBadge").onclick = () => refreshPreflight(true);
+$("btnPreflight").onclick = () => refreshPreflight(true);
+$("btnCloseQa").onclick = () => { $("qaModal").style.display = "none"; };
+$("qaModal").onclick = (e) => { if (e.target.id === "qaModal") $("qaModal").style.display = "none"; };
 
 $("parallaxFrame").addEventListener("mousemove", (e) => {
   const rect = e.currentTarget.getBoundingClientRect();
@@ -577,6 +636,7 @@ $("btnRender").onclick = () => startRender("final");
   renderSceneList();
   renderStage();
   renderInspector();
+  refreshPreflight(false);
 })();
 </script>
 </body>

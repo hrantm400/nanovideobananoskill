@@ -76,12 +76,16 @@ python3 "<SKILL_DIR>/scripts/tts_engine.py" --project "<project_dir>"
    python3 "<SKILL_DIR>/scripts/sfx_engine.py" --project "<project_dir>"
    ```
 
-### Step 6 — Fast Draft Check & Multi-Core 60fps Render
-1. Optional fast preview (`540p`, `30 fps`, seconds) to verify pacing, cuts, hook title, and audio mix:
+### Step 6 — Preflight QA, Fast Draft Check & Multi-Core 60fps Render
+1. Run Smart Preflight QA to catch missing depth maps, unmatched `trigger_word`s, opaque layers, or safe-zone collisions before rendering:
+   ```bash
+   python3 "<SKILL_DIR>/scripts/preflight.py" --project "<project_dir>"
+   ```
+2. Optional fast preview (`540p`, `30 fps`, seconds) to verify pacing, cuts, hook title, and audio mix:
    ```bash
    python3 "<SKILL_DIR>/scripts/render_video.py" --project "<project_dir>" --quality draft
    ```
-2. Final multi-core `60fps` MP4 with Color Grading, Film Grain, Hook Title, Subtitles (`.srt`/`.ass`), and 3-bus audio mix:
+3. Final multi-core `60fps` MP4 with Color Grading, Film Grain, Hook Title, Subtitles (`.srt`/`.ass`), and 3-bus audio mix:
    ```bash
    python3 "<SKILL_DIR>/scripts/render_video.py" --project "<project_dir>" --quality final
    ```
