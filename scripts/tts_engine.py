@@ -36,6 +36,8 @@ VOICE_CATALOG: dict[str, list[dict[str, str]]] = {
         {"id": "en-GB-RyanNeural", "label": "English UK · Ryan (Male)"},
         {"id": "ja-JP-NanamiNeural", "label": "Japanese · Nanami (Female)"},
         {"id": "ja-JP-KeitaNeural", "label": "Japanese · Keita (Male)"},
+        {"id": "tr-TR-EmelNeural", "label": "Turkish · Emel (Female)"},
+        {"id": "tr-TR-AhmetNeural", "label": "Turkish · Ahmet (Male)"},
     ],
     "elevenlabs": [
         {"id": "rachel", "label": "Rachel (Warm Narrative)"},

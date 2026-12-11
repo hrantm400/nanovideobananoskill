@@ -45,7 +45,7 @@ CAMERA_PRESETS = [
     "handheld_alive",
 ]
 
-FX_PRESETS = ["fairy_motes", "petals", "embers", "stars", "rain", "none"]
+FX_PRESETS = ["fairy_motes", "petals", "snow", "embers", "stars", "rain", "none"]
 
 TRANSITION_PRESETS = [
     "zoom_punch",

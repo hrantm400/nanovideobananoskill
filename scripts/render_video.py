@@ -284,6 +284,22 @@ def init_particles(fx_type: str, w: int, h: int, count: int, seed: int) -> list[
                     "bright": float(rng.uniform(0.55, 0.92)),
                 }
             )
+    elif fx_type == "snow":
+        for _ in range(count):
+            depth = float(rng.uniform(0.45, 1.65))
+            items.append(
+                {
+                    "x0": float(rng.uniform(0.0, 1.0) * w),
+                    "y0": float(rng.uniform(0.0, 1.0) * h),
+                    "depth": depth,
+                    "speed_x": float(rng.uniform(-0.08, -0.02) * w),
+                    "speed_y": float(rng.uniform(0.14, 0.34) * h * (0.6 + 0.4 * depth)),
+                    "sway_amp": float(rng.uniform(10.0, 28.0)),
+                    "phase": float(rng.uniform(0.0, 2.0 * math.pi)),
+                    "radius": float(rng.uniform(2.0, 6.0) * (w / 1080.0) * (0.6 + 0.5 * depth)),
+                    "bright": float(rng.uniform(0.55, 0.92) * min(1.0, 0.55 + 0.35 * depth)),
+                }
+            )
     elif fx_type in ("embers", "fairy_motes", "stars"):
         for _ in range(count):
             items.append(
@@ -331,6 +347,21 @@ def apply_fx(frame: np.ndarray, fx_type: str, particles: list[dict[str, Any]], t
             cv2.ellipse(mask, (int(sx), int(sy)), (p["rx"], p["ry"]), ang, 0, 360, 0.85, -1, cv2.LINE_AA)
         m3 = mask[..., None]
         return np.clip(frame * (1.0 - m3) + layer, 0.0, 1.0)
+
+    if fx_type == "snow":
+        near_layer = np.zeros((h, w), dtype=np.float32)
+        far_layer = np.zeros((h, w), dtype=np.float32)
+        for p in particles:
+            sx = (p["x0"] + p["speed_x"] * t_norm + p["sway_amp"] * math.sin(theta + p["phase"]) - cam_x * p["depth"]) % w
+            sy = (p["y0"] + p["speed_y"] * t_norm - cam_y * p["depth"]) % h
+            r = max(1, int(round(p["radius"])))
+            target = near_layer if p["depth"] > 1.1 else far_layer
+            cv2.circle(target, (int(sx), int(sy)), r, p["bright"], -1, cv2.LINE_AA)
+        near_blur = cv2.GaussianBlur(near_layer, (0, 0), sigmaX=max(1.4, 2.6 * (w / 1080.0)))
+        far_blur = cv2.GaussianBlur(far_layer, (0, 0), sigmaX=max(0.6, 1.0 * (w / 1080.0)))
+        snow_alpha = np.clip(near_blur * 0.72 + far_blur * 0.65, 0.0, 0.92)[..., None]
+        snow_col = np.array([0.94, 0.96, 1.0], dtype=np.float32)[None, None, :]
+        return np.clip(frame * (1.0 - snow_alpha) + snow_col * snow_alpha, 0.0, 1.0)
 
     for p in particles:
         sx = (p["x0"] + p["sway_amp"] * math.sin(theta + p["sway_phase"]) - cam_x * p["depth"]) % w

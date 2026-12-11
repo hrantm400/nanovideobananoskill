@@ -19,6 +19,7 @@ DEFAULT_VOICES = {
     "es": "es-ES-AlvaroNeural",
     "de": "de-DE-ConradNeural",
     "fr": "fr-FR-HenriNeural",
+    "tr": "tr-TR-EmelNeural",
 }
 
 DYNAMIC_CAMERAS = ["punch_dolly_in", "whip_pan_right", "crane_up", "punch_dolly_out", "orbit_left", "handheld_alive"]
