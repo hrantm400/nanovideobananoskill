@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>NanoVideoBanano Studio</title>
+<style>
+  :root {
+    --bg: #0b0e16;
+    --panel: #121726;
+    --panel-2: #181f33;
+    --border: rgba(255,255,255,0.09);
+    --text: #eef2ff;
+    --muted: #93a1c2;
+    --accent: #ffd54f;
+    --accent-2: #38bdf8;
+    --ok: #34d399;
+    --warn: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: Inter, system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    height: 54px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.2px; }
+  .pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgba(255,213,79,0.14); color: var(--accent); border: 1px solid rgba(255,213,79,0.3); }
+  .toolbar { display: flex; gap: 8px; align-items: center; }
+  button {
+    cursor: pointer; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    padding: 7px 13px; border-radius: 8px; font-size: 13px; font-weight: 600; transition: 0.15s ease;
+  }
+  button:hover { border-color: rgba(255,255,255,0.28); transform: translateY(-1px); }
+  button.primary { background: linear-gradient(135deg, #ffd54f, #f59e0b); color: #111827; border: none; }
+  button.accent2 { background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.38); color: #bae6fd; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+
+  main {
+    flex: 1; display: grid; grid-template-columns: 270px 1fr 370px; min-height: 0;
+  }
+  .col { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  .col:last-child { border-right: none; border-left: 1px solid var(--border); }
+  .col-head {
+    padding: 12px 14px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px;
+    color: var(--muted); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;
+  }
+  .scroll { flex: 1; overflow-y: auto; padding: 12px; }
+
+  .scene-card {
+    padding: 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2);
+    margin-bottom: 10px; cursor: pointer; transition: 0.15s ease;
+  }
+  .scene-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(255,213,79,0.28); }
+  .scene-card .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; font-size: 13px; font-weight: 700; }
+  .scene-card .meta { font-size: 11px; color: var(--muted); display: flex; gap: 8px; margin-bottom: 6px; }
+  .scene-card .narr { font-size: 12px; color: #cbd5e1; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+  .stage-wrap {
+    background: radial-gradient(circle at top, #171e31 0%, #090c14 75%);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .stage-bar {
+    padding: 10px 16px; display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid var(--border); background: rgba(18,23,38,0.7);
+  }
+  .seg { display: inline-flex; background: #0d111c; padding: 3px; border-radius: 9px; border: 1px solid var(--border); }
+  .seg button { border: none; background: transparent; padding: 6px 12px; font-size: 12px; color: var(--muted); }
+  .seg button.active { background: var(--panel-2); color: var(--text); }
+
+  .stage-canvas-area {
+    flex: 1; display: flex; align-items: center; justify-content: center; padding: 18px; min-height: 0; position: relative;
+  }
+  .parallax-frame {
+    position: relative; overflow: hidden; border-radius: 14px; border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.65); background: #05070c;
+    max-height: 100%; max-width: 100%; aspect-ratio: 9 / 16; height: min(100%, 72vh);
+  }
+  .parallax-layer {
+    position: absolute; inset: -6%; width: 112%; height: 112%; object-fit: cover; pointer-events: none;
+    transition: transform 0.12s ease-out; will-change: transform;
+  }
+  .sub-overlay {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; z-index: 50;
+  }
+  video#finalPlayer {
+    max-height: 72vh; max-width: 100%; border-radius: 14px; border: 1px solid rgba(255,255,255,0.14);
+    background: #000; box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+  }
+
+  .status-bar {
+    padding: 10px 16px; border-top: 1px solid var(--border); background: var(--panel);
+    display: flex; align-items: center; gap: 14px; font-size: 12px;
+  }
+  .prog-track { flex: 1; height: 7px; border-radius: 999px; background: #0b0e16; overflow: hidden; border: 1px solid var(--border); }
+  .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width 0.25s ease; }
+
+  .tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--border); }
+  .tabs button {
+    border: none; border-radius: 0; background: transparent; padding: 11px 4px; font-size: 12px; color: var(--muted);
+    border-bottom: 2px solid transparent;
+  }
+  .tabs button.active { color: var(--accent); border-bottom-color: var(--accent); background: rgba(255,213,79,0.05); }
+
+  .field { margin-bottom: 12px; }
+  label { display: block; font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 5px; text-transform: uppercase; letter-spacing: 0.4px; }
+  input[type="text"], input[type="password"], input[type="number"], select, textarea {
+    width: 100%; background: #0b0e16; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit;
+  }
+  textarea { resize: vertical; min-height: 76px; line-height: 1.4; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.35; }
+  .badge-ok { color: var(--ok); font-weight: 600; }
+  .badge-warn { color: var(--warn); font-weight: 600; }
+  audio { width: 100%; height: 34px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>NanoVideoBanano Studio</span>
+    <span class="pill" id="projectRatio">9:16 · 60fps</span>
+    <span id="projectTitle" style="font-size:13px;color:var(--muted);font-weight:500;">Loading...</span>
+  </div>
+  <div class="toolbar">
+    <button id="btnSave">Save</button>
+    <button class="accent2" id="btnGenTTS">Generate Voice</button>
+    <button class="accent2" id="btnGenBGM">Generate BGM</button>
+    <button class="primary" id="btnRender">Render 60fps MP4</button>
+  </div>
+</header>
+
+<main>
+  <section class="col">
+    <div class="col-head">
+      <span>Storyboard</span>
+      <span id="totalDurLbl">0.0s</span>
+    </div>
+    <div class="scroll" id="sceneList"></div>
+  </section>
+
+  <section class="stage-wrap">
+    <div class="stage-bar">
+      <div class="seg">
+        <button id="modeParallax" class="active">2.5D Live Canvas</button>
+        <button id="modeVideo">Final MP4 Output</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);" id="stageHint">Move cursor over canvas to preview 3D parallax</div>
+    </div>
+    <div class="stage-canvas-area">
+      <div class="parallax-frame" id="parallaxFrame">
+        <div id="layerStack"></div>
+        <img id="subOverlay" class="sub-overlay" alt="" />
+      </div>
+      <video id="finalPlayer" controls style="display:none;"></video>
+    </div>
+    <div class="status-bar">
+      <span id="statusText">Ready.</span>
+      <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
+      <a id="dlMp4" href="#" target="_blank" style="color:var(--accent);text-decoration:none;display:none;">MP4</a>
+      <a id="dlSrt" href="/files/output/subtitles.srt" target="_blank" style="color:var(--accent-2);text-decoration:none;">SRT</a>
+    </div>
+  </section>
+
+  <section class="col">
+    <div class="tabs">
+      <button class="active" data-tab="scene">Scene</button>
+      <button data-tab="subtitles">Subtitles</button>
+      <button data-tab="voice">Voice &amp; Keys</button>
+      <button data-tab="bgm">Music</button>
+    </div>
+    <div class="scroll" id="tabBody"></div>
+  </section>
+</main>
+
+<script>
+let project = null;
+let providers = null;
+let selectedIdx = 0;
+let activeTab = "scene";
+let subTimer = null;
+
+const $ = (id) => document.getElementById(id);
+
+async function api(url, method = "GET", body = null) {
+  const opts = { method, headers: {} };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function totalDurationEst() {
+  if (!project || !project.scenes) return 0;
+  return project.scenes.reduce((acc, s, i) => acc + (Number(s.duration) || 5) - (i > 0 && s.transition !== "cut" ? Number(s.transition_duration || 0.6) : 0), 0);
+}
+
+function renderSceneList() {
+  $("projectTitle").textContent = project.title || "Project";
+  const v = project.video || {};
+  $("projectRatio").textContent = `${v.aspect_ratio || "9:16"} · ${v.fps || 60}fps`;
+  $("totalDurLbl").textContent = `${Math.max(0, totalDurationEst()).toFixed(1)}s`;
+  const box = $("sceneList");
+  box.innerHTML = "";
+  (project.scenes || []).forEach((sc, idx) => {
+    const div = document.createElement("div");
+    div.className = "scene-card" + (idx === selectedIdx ? " active" : "");
+    div.innerHTML = `
+      <div class="top"><span>${sc.id} · ${sc.title || ""}</span><span>${Number(sc.duration || 5).toFixed(1)}s</span></div>
+      <div class="meta"><span>${sc.camera_preset || "cinematic_sweep"}</span><span>FX: ${(sc.fx && sc.fx.type) || "none"}</span></div>
+      <div class="narr">${(sc.narration || "(No narration)").replace(/</g, "&lt;")}</div>
+    `;
+    div.onclick = () => { selectedIdx = idx; renderSceneList(); renderStage(); renderInspector(); };
+    box.appendChild(div);
+  });
+}
+
+function renderStage() {
+  const sc = project.scenes[selectedIdx];
+  const v = project.video || { width: 1080, height: 1920 };
+  const frame = $("parallaxFrame");
+  frame.style.aspectRatio = `${v.width} / ${v.height}`;
+  const stack = $("layerStack");
+  stack.innerHTML = "";
+  if (!sc) return;
+  (sc.layers || []).forEach((layer) => {
+    const img = document.createElement("img");
+    img.className = "parallax-layer";
+    img.dataset.z = layer.z || 1000;
+    img.src = `/files/scenes/${sc.id}/layers/${layer.file}?t=${Date.now()}`;
+    stack.appendChild(img);
+  });
+  refreshSubtitlePreview();
+}
+
+async function refreshSubtitlePreview() {
+  const sc = project.scenes[selectedIdx];
+  const sub = project.subtitles || {};
+  const ov = $("subOverlay");
+  if (!sub.enabled || sub.style === "none") {
+    ov.style.display = "none";
+    return;
+  }
+  const sample = (sc && sc.narration) ? sc.narration.split(/\s+/).slice(0, sub.max_words_per_line || 4).join(" ") : "Пример анимированных субтитров";
+  const v = project.video || { width: 1080, height: 1920 };
+  const res = await fetch("/api/preview-subtitle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ subtitles: sub, sample_text: sample, width: v.width, height: v.height }),
+  });
+  if (res.ok) {
+    const blob = await res.blob();
+    ov.src = URL.createObjectURL(blob);
+    ov.style.display = "block";
+  }
+}
+
+function scheduleSubPreview() {
+  clearTimeout(subTimer);
+  subTimer = setTimeout(refreshSubtitlePreview, 140);
+}
+
+function renderInspector() {
+  const body = $("tabBody");
+  const sc = project.scenes[selectedIdx] || {};
+  if (activeTab === "scene") {
+    const camOpts = providers.camera_presets.map(c => `<option value="${c}" ${sc.camera_preset===c?"selected":""}>${c}</option>`).join("");
+    const fxOpts = providers.fx_presets.map(f => `<option value="${f}" ${(sc.fx&&sc.fx.type)===f?"selected":""}>${f}</option>`).join("");
+    const trOpts = providers.transition_presets.map(t => `<option value="${t}" ${sc.transition===t?"selected":""}>${t}</option>`).join("");
+    const audioTag = sc.audio_file ? `<audio controls src="/files/${sc.audio_file}?t=${Date.now()}"></audio>` : `<div class="hint">No voice WAV generated yet.</div>`;
+    body.innerHTML = `
+      <div class="field"><label>Narration (${sc.id})</label><textarea id="fNarr">${sc.narration || ""}</textarea></div>
+      <div class="row-2">
+        <div class="field"><label>Camera Preset</label><select id="fCam">${camOpts}</select></div>
+        <div class="field"><label>3D Depth</label><select id="fDepth">
+          <option value="low" ${sc.depth_intensity==="low"?"selected":""}>low</option>
+          <option value="medium" ${(sc.depth_intensity||"medium")==="medium"?"selected":""}>medium</option>
+          <option value="high" ${sc.depth_intensity==="high"?"selected":""}>high</option>
+        </select></div>
+      </div>
+      <div class="row-2">
+        <div class="field"><label>FX Particles</label><select id="fFx">${fxOpts}</select></div>
+        <div class="field"><label>Transition Out</label><select id="fTrans">${trOpts}</select></div>
+      </div>
+      <div class="row-2">
+        <div class="field"><label>Duration (sec)</label><input type="number" step="0.1" min="1.5" id="fDur" value="${sc.duration || 5.0}" /></div>
+        <div class="field"><label>FX Count</label><input type="number" min="0" max="150" id="fFxCnt" value="${(sc.fx&&sc.fx.count)??32}" /></div>
+      </div>
+      <div class="field"><label>Scene Voice Preview</label>${audioTag}</div>
+      <button class="accent2" style="width:100%;" id="btnSceneTTS">Re-generate This Scene Voice</button>
+    `;
+    $("fNarr").oninput = (e) => { sc.narration = e.target.value; scheduleSubPreview(); };
+    $("fCam").onchange = (e) => { sc.camera_preset = e.target.value; };
+    $("fDepth").onchange = (e) => { sc.depth_intensity = e.target.value; };
+    $("fFx").onchange = (e) => { sc.fx = sc.fx || {}; sc.fx.type = e.target.value; };
+    $("fTrans").onchange = (e) => { sc.transition = e.target.value; renderSceneList(); };
+    $("fDur").onchange = (e) => { sc.duration = Number(e.target.value) || 5.0; renderSceneList(); };
+    $("fFxCnt").onchange = (e) => { sc.fx = sc.fx || {}; sc.fx.count = Number(e.target.value) || 0; };
+    $("btnSceneTTS").onclick = async () => {
+      await saveProject();
+      $("statusText").textContent = `Synthesizing ${sc.id}...`;
+      const out = await api("/api/tts/generate", "POST", { scene: sc.id });
+      project = out.project;
+      renderSceneList(); renderInspector();
+      $("statusText").textContent = `Voice ready for ${sc.id}.`;
+    };
+  } else if (activeTab === "subtitles") {
+    const s = project.subtitles || {};
+    const stOpts = Object.entries(providers.subtitle_styles).map(([k, lbl]) => `<option value="${k}" ${s.style===k?"selected":""}>${lbl}</option>`).join("");
+    body.innerHTML = `
+      <div class="field"><label>Subtitle Preset</label><select id="sStyle">${stOpts}</select></div>
+      <div class="row-2">
+        <div class="field"><label>Position</label><select id="sPos">
+          <option value="bottom" ${(s.position||"bottom")==="bottom"?"selected":""}>Bottom</option>
+          <option value="center" ${s.position==="center"?"selected":""}>Center</option>
+          <option value="top" ${s.position==="top"?"selected":""}>Top</option>
+        </select></div>
+        <div class="field"><label>Words Per Line</label><input type="number" min="1" max="8" id="sWords" value="${s.max_words_per_line||4}" /></div>
+      </div>
+      <div class="row-2">
+        <div class="field"><label>Font Size (${s.font_size||56}px)</label><input type="range" min="32" max="86" id="sSize" value="${s.font_size||56}" /></div>
+        <div class="field"><label>Accent Color</label><input type="text" id="sAccent" value="${s.accent_color||"#FFD54F"}" /></div>
+      </div>
+      <div class="field"><label>Backdrop Opacity (${Number(s.bg_opacity??0.72).toFixed(2)})</label><input type="range" min="0" max="1" step="0.05" id="sBgOp" value="${s.bg_opacity??0.72}" /></div>
+    `;
+    $("sStyle").onchange = (e) => { s.style = e.target.value; s.enabled = e.target.value !== "none"; scheduleSubPreview(); };
+    $("sPos").onchange = (e) => { s.position = e.target.value; scheduleSubPreview(); };
+    $("sWords").onchange = (e) => { s.max_words_per_line = Number(e.target.value) || 4; scheduleSubPreview(); };
+    $("sSize").oninput = (e) => { s.font_size = Number(e.target.value); scheduleSubPreview(); };
+    $("sAccent").oninput = (e) => { s.accent_color = e.target.value; scheduleSubPreview(); };
+    $("sBgOp").oninput = (e) => { s.bg_opacity = Number(e.target.value); scheduleSubPreview(); };
+  } else if (activeTab === "voice") {
+    const t = project.tts || {};
+    const pInfo = providers.tts.providers || {};
+    const provOpts = Object.keys(pInfo).map(p => {
+      const avail = pInfo[p].available ? "ready" : "setup needed";
+      return `<option value="${p}" ${t.provider===p?"selected":""}>${p} (${avail})</option>`;
+    }).join("");
+    const voices = (providers.tts.voices[t.provider] || []);
+    const voiceOpts = voices.map(v => `<option value="${v.id}" ${t.voice===v.id?"selected":""}>${v.label}</option>`).join("");
+    const elOk = pInfo.elevenlabs && pInfo.elevenlabs.key_configured;
+    const gmOk = pInfo["gemini-tts"] && pInfo["gemini-tts"].key_configured;
+    body.innerHTML = `
+      <div class="field"><label>TTS Provider</label><select id="tProv">${provOpts}</select></div>
+      <div class="field"><label>Preset Voice</label><select id="tVoiceSel">${voiceOpts}</select></div>
+      <div class="field"><label>Custom Voice ID / Model</label><input type="text" id="tVoice" value="${t.voice||""}" /></div>
+      <div class="row-2">
+        <div class="field"><label>Rate (edge-tts)</label><input type="text" id="tRate" value="${t.rate||"+0%"}" /></div>
+        <div class="field"><label>Model Override</label><input type="text" id="tModel" placeholder="optional" value="${t.model||""}" /></div>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+      <div class="field">
+        <label>ElevenLabs API Key ${elOk?'<span class="badge-ok">(Configured)</span>':'<span class="badge-warn">(Not set)</span>'}</label>
+        <input type="password" id="kEleven" placeholder="Paste ELEVENLABS_API_KEY to save locally" />
+      </div>
+      <div class="field">
+        <label>Google AI Studio / Gemini API Key ${gmOk?'<span class="badge-ok">(Configured)</span>':'<span class="badge-warn">(Not set)</span>'}</label>
+        <input type="password" id="kGemini" placeholder="Paste GEMINI_API_KEY to save locally" />
+      </div>
+      <div class="field">
+        <label>Qwen3-TTS Endpoint (Optional)</label>
+        <input type="text" id="kQwen" placeholder="http://127.0.0.1:8000" value="${t.endpoint||""}" />
+      </div>
+      <button class="accent2" style="width:100%;" id="btnSaveKeys">Save Keys to .env.local</button>
+      <div class="hint">Keys are stored strictly in untracked .env.local (chmod 600) and never returned in API responses.</div>
+    `;
+    $("tProv").onchange = (e) => {
+      t.provider = e.target.value;
+      const list = providers.tts.voices[t.provider] || [];
+      if (list.length) t.voice = list[0].id;
+      renderInspector();
+    };
+    $("tVoiceSel").onchange = (e) => { t.voice = e.target.value; $("tVoice").value = e.target.value; };
+    $("tVoice").oninput = (e) => { t.voice = e.target.value; };
+    $("tRate").oninput = (e) => { t.rate = e.target.value; };
+    $("tModel").oninput = (e) => { t.model = e.target.value; };
+    $("kQwen").oninput = (e) => { t.endpoint = e.target.value; };
+    $("btnSaveKeys").onclick = async () => {
+      const payload = {};
+      if ($("kEleven").value.trim()) payload.ELEVENLABS_API_KEY = $("kEleven").value.trim();
+      if ($("kGemini").value.trim()) payload.GEMINI_API_KEY = $("kGemini").value.trim();
+      if ($("kQwen").value.trim()) payload.QWEN_TTS_URL = $("kQwen").value.trim();
+      await api("/api/keys", "POST", payload);
+      providers = await api("/api/providers");
+      renderInspector();
+      $("statusText").textContent = "API keys saved securely to .env.local.";
+    };
+  } else {
+    const b = project.bgm || {};
+    const moodOpts = Object.entries(providers.bgm_moods).map(([k, lbl]) => `<option value="${k}" ${b.mood===k?"selected":""}>${lbl}</option>`).join("");
+    body.innerHTML = `
+      <div class="field"><label><input type="checkbox" id="bEn" ${b.enabled?"checked":""} style="width:auto;margin-right:6px;">Enable Background Music</label></div>
+      <div class="field"><label>BGM Source</label><select id="bSrc">
+        <option value="procedural" ${(b.source||"procedural")==="procedural"?"selected":""}>Built-in CC0 Procedural Synth (Free)</option>
+        <option value="file" ${b.source==="file"?"selected":""}>Local Audio File (MP3/WAV)</option>
+        <option value="url" ${b.source==="url"?"selected":""}>Direct Royalty-Free Audio URL</option>
+        <option value="gemini-lyria" ${b.source==="gemini-lyria"?"selected":""}>Gemini Lyria (GEMINI_API_KEY)</option>
+      </select></div>
+      <div class="field"><label>Mood</label><select id="bMood">${moodOpts}</select></div>
+      <div class="field"><label>Custom File Path / URL</label><input type="text" id="bPath" placeholder="/path/to/track.mp3 or https://..." value="${b.source==="url"?(b.url||""):(b.file||"")}" /></div>
+      <div class="row-2">
+        <div class="field"><label>Volume (${Number(b.volume??0.28).toFixed(2)})</label><input type="range" min="0.05" max="0.8" step="0.02" id="bVol" value="${b.volume??0.28}" /></div>
+        <div class="field"><label>Ducking (${b.duck_db??-14} dB)</label><input type="range" min="-24" max="-4" step="1" id="bDuck" value="${b.duck_db??-14}" /></div>
+      </div>
+      <div class="field"><label>Audition Generated BGM</label><audio id="bgmPlayer" controls src="/files/audio/bgm.wav?t=${Date.now()}"></audio></div>
+    `;
+    $("bEn").onchange = (e) => { b.enabled = e.target.checked; };
+    $("bSrc").onchange = (e) => { b.source = e.target.value; };
+    $("bMood").onchange = (e) => { b.mood = e.target.value; };
+    $("bPath").oninput = (e) => { if (b.source === "url") b.url = e.target.value; else b.file = e.target.value; };
+    $("bVol").oninput = (e) => { b.volume = Number(e.target.value); };
+    $("bDuck").oninput = (e) => { b.duck_db = Number(e.target.value); };
+  }
+}
+
+async function saveProject() {
+  await api("/api/project", "POST", project);
+}
+
+$("parallaxFrame").addEventListener("mousemove", (e) => {
+  const rect = e.currentTarget.getBoundingClientRect();
+  const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2.0;
+  const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2.0;
+  document.querySelectorAll(".parallax-layer").forEach((el) => {
+    const z = Number(el.dataset.z || 1000);
+    const shift = (1200 / Math.max(400, z)) * 18.0;
+    el.style.transform = `translate3d(${(-nx * shift).toFixed(1)}px, ${(-ny * shift).toFixed(1)}px, 0)`;
+  });
+});
+$("parallaxFrame").addEventListener("mouseleave", () => {
+  document.querySelectorAll(".parallax-layer").forEach((el) => { el.style.transform = "translate3d(0,0,0)"; });
+});
+
+$("modeParallax").onclick = () => {
+  $("modeParallax").classList.add("active"); $("modeVideo").classList.remove("active");
+  $("parallaxFrame").style.display = "block"; $("finalPlayer").style.display = "none";
+};
+$("modeVideo").onclick = () => {
+  $("modeVideo").classList.add("active"); $("modeParallax").classList.remove("active");
+  $("parallaxFrame").style.display = "none"; $("finalPlayer").style.display = "block";
+  const outName = (project.video && project.video.output_name) || "final_video_60fps.mp4";
+  $("finalPlayer").src = `/files/output/${outName}?t=${Date.now()}`;
+};
+
+document.querySelectorAll(".tabs button").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tabs button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    activeTab = btn.dataset.tab;
+    renderInspector();
+  };
+});
+
+$("btnSave").onclick = async () => { await saveProject(); $("statusText").textContent = "Saved project.json."; };
+$("btnGenTTS").onclick = async () => {
+  await saveProject();
+  $("statusText").textContent = "Generating voiceover for all scenes...";
+  const out = await api("/api/tts/generate", "POST", {});
+  project = out.project;
+  renderSceneList(); renderInspector();
+  $("statusText").textContent = "Voiceover generation complete.";
+};
+$("btnGenBGM").onclick = async () => {
+  await saveProject();
+  $("statusText").textContent = "Generating royalty-free BGM...";
+  await api("/api/bgm/generate", "POST", {});
+  if (activeTab === "bgm") renderInspector();
+  $("statusText").textContent = "BGM ready (audio/bgm.wav).";
+};
+
+let pollHandle = null;
+$("btnRender").onclick = async () => {
+  await saveProject();
+  $("btnRender").disabled = true;
+  await api("/api/render/start", "POST", {});
+  clearInterval(pollHandle);
+  pollHandle = setInterval(async () => {
+    const st = await api("/api/render/status");
+    $("statusText").textContent = st.message || st.state;
+    $("progFill").style.width = `${Math.round((st.progress || 0) * 100)}%`;
+    if (st.state === "done" || st.state === "failed") {
+      clearInterval(pollHandle);
+      $("btnRender").disabled = false;
+      if (st.state === "done") {
+        const outName = (project.video && project.video.output_name) || "final_video_60fps.mp4";
+        $("dlMp4").href = `/files/output/${outName}`;
+        $("dlMp4").style.display = "inline";
+        $("modeVideo").click();
+      }
+    }
+  }, 900);
+};
+
+(async () => {
+  [project, providers] = await Promise.all([api("/api/project"), api("/api/providers")]);
+  renderSceneList();
+  renderStage();
+  renderInspector();
+})();
+</script>
+</body>
+</html>
