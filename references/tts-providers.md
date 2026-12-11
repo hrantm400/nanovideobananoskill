@@ -22,6 +22,14 @@
 - **`gemini-tts`**: `Kore`, `Puck`, `Charon`, `Fenrir`, `Aoede`, `Zephyr` (default model `gemini-2.5-flash-preview-tts`, override via `tts.model` e.g. `gemini-3.8-flash-tts`).
 - **`elevenlabs`**: Built-in aliases (`rachel`, `adam`, `bella`, `antoni`, `josh`, `charlotte`) or any raw ElevenLabs `voice_id` with `eleven_multilingual_v2`.
 
+## Multi-Speaker Dialogue (`Role: text`)
+Write multi-character scripts in `project.story` using `SpeakerName: line` syntax:
+```text
+Рассказчик: На вершине холма ветер шептал имена ушедших звёзд.
+Героиня: В сумерках сакуры время замерло в одном шаге от чуда.
+```
+Map each role in `project.json` under `speakers` (`provider`, `voice`, `rate`, `pitch`, `accent_color`). `tts_engine.py` stitches each turn seamlessly into `audio/narration_full.wav`, tracks per-word speaker accent colors for animated subtitles, and snaps shot cuts cleanly across the combined dialogue.
+
 ## Quick Diagnostics
 ```bash
 python3 scripts/tts_engine.py --check

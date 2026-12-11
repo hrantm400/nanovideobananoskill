@@ -84,6 +84,8 @@ def make_default_project(args: argparse.Namespace) -> dict[str, Any]:
                     "image_prompt": "",
                     "camera_preset": DYNAMIC_CAMERAS[(idx - 1) % len(DYNAMIC_CAMERAS)],
                     "depth_intensity": args.depth_intensity,
+                    "depth_25d": not is_hero,
+                    "depth_strength": 0.45,
                     "fx": {"type": DYNAMIC_FX[(idx - 1) % len(DYNAMIC_FX)], "count": 32, "seed": 40 + idx},
                     "transition": DYNAMIC_TRANSITIONS[(idx - 1) % len(DYNAMIC_TRANSITIONS)] if idx < len(beats) else "crossfade",
                     "transition_duration": pacing_cfg["transition_sec"],
@@ -127,7 +129,7 @@ def make_default_project(args: argparse.Namespace) -> dict[str, Any]:
         )
 
     return {
-        "version": 2,
+        "version": 3,
         "title": args.title,
         "language": args.language,
         "story": story_text,
@@ -138,6 +140,15 @@ def make_default_project(args: argparse.Namespace) -> dict[str, Any]:
         "audio_full_file": "",
         "audio_full_duration": 0.0,
         "words_full_file": "",
+        "hook": {
+            "enabled": False,
+            "title": args.title,
+            "subtitle": "",
+            "duration": 1.9,
+            "style": "cinema_glow",
+            "accent_color": "#FFD54F",
+        },
+        "speakers": {},
         "video": {
             "aspect_ratio": args.aspect_ratio,
             "width": width,
@@ -145,6 +156,9 @@ def make_default_project(args: argparse.Namespace) -> dict[str, Any]:
             "fps": args.fps,
             "focal_length": 1400.0,
             "vignette": 0.15,
+            "color_grade": "anime_twilight",
+            "grade_strength": 0.6,
+            "film_grain": 0.0,
             "crf": 16,
             "preset": "medium",
             "output_name": "final_video_60fps.mp4",
@@ -182,6 +196,10 @@ def make_default_project(args: argparse.Namespace) -> dict[str, Any]:
             "fade_in": 1.0,
             "fade_out": 1.6,
             "seed": 42,
+        },
+        "sfx": {
+            "enabled": True,
+            "volume": 0.42,
         },
         "scenes": scenes,
     }

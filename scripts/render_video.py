@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Multi-scene 60fps kinetic 2.5D parallax MP4 renderer with transitions, subtitles, and BGM ducking."""
+"""Multi-scene 60fps kinetic 2.5D parallax renderer (Depth-Map 2.5D, multi-core, Draft 540p, Color Grade, SFX, Hook)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import os
 import subprocess
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +18,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from bgm_engine import SAMPLE_RATE, prepare_bgm
+from color_grade import apply_color_grade
 from common import DEPTH_TIERS, PACING_PRESETS, compute_scene_timeline, load_project
-from subtitle_engine import SubtitleCompositor, build_global_cues, export_ass, export_srt
+from sfx_engine import build_sfx_track
+from subtitle_engine import HookTitleCompositor, SubtitleCompositor, build_global_cues, export_ass, export_srt
 
 
 def rotation_matrix_xy(yaw_rad: float, pitch_rad: float) -> np.ndarray:
@@ -150,7 +154,7 @@ def camera_at_preset(
         cz = dz * (0.75 * _ease_out_cubic(t_norm) + 0.2 * math.sin(2.0 * theta))
         yaw = yaw_d * (0.6 * math.sin(theta) + 0.25 * math.cos(2.0 * theta))
         pitch = pitch_d * (0.6 * math.cos(theta) + 0.25 * math.sin(3.0 * theta))
-    else:  # cinematic_sweep / gentle_float
+    else:
         cx = ax * math.sin(theta)
         cy = ay * math.sin(2.0 * theta)
         cz = dz * (1.0 - math.cos(theta))
@@ -274,8 +278,8 @@ def init_particles(fx_type: str, w: int, h: int, count: int, seed: int) -> list[
                     "speed_y": float(rng.uniform(0.08, 0.22) * h),
                     "sway_amp": float(rng.uniform(14.0, 42.0)),
                     "phase": float(rng.uniform(0.0, 2.0 * math.pi)),
-                    "rx": int(rng.integers(4, 9)),
-                    "ry": int(rng.integers(2, 5)),
+                    "rx": max(2, int(round(rng.integers(4, 9) * (w / 1080.0)))),
+                    "ry": max(1, int(round(rng.integers(2, 5) * (w / 1080.0)))),
                     "rot": float(rng.uniform(0.0, 180.0)),
                     "bright": float(rng.uniform(0.55, 0.92)),
                 }
@@ -290,7 +294,7 @@ def init_particles(fx_type: str, w: int, h: int, count: int, seed: int) -> list[
                     "speed_y": 0.0 if fx_type == "stars" else float(rng.choice([1, 2]) * h * 0.11),
                     "sway_amp": float(rng.uniform(12.0, 32.0)),
                     "sway_phase": float(rng.uniform(0.0, 2.0 * math.pi)),
-                    "radius": float(rng.uniform(1.8, 4.8)),
+                    "radius": float(rng.uniform(1.8, 4.8) * (w / 1080.0)),
                     "bright": float(rng.uniform(0.42, 0.95)),
                     "tw_phase": float(rng.uniform(0.0, 2.0 * math.pi)),
                     "tw_freq": int(rng.choice([1, 2, 3])),
@@ -340,9 +344,12 @@ def apply_fx(frame: np.ndarray, fx_type: str, particles: list[dict[str, Any]], t
             col = (0.45 * v, 0.85 * v, 1.0 * v) if p["alt"] else (1.0 * v, 0.92 * v, 0.52 * v)
         else:
             col = (1.0 * v, 0.90 * v, 0.48 * v) if p["alt"] else (0.78 * v, 0.94 * v, 1.0 * v)
-        cv2.circle(layer, (int(sx), int(sy)), max(2, int(p["radius"])), col, -1, cv2.LINE_AA)
+        cv2.circle(layer, (int(sx), int(sy)), max(2, int(round(p["radius"]))), col, -1, cv2.LINE_AA)
 
-    glow = cv2.GaussianBlur(layer, (0, 0), sigmaX=4.2)
+    # Half-resolution glow blur (4x faster, identical soft bokeh)
+    half = cv2.resize(layer, (max(2, w // 2), max(2, h // 2)), interpolation=cv2.INTER_AREA)
+    glow_half = cv2.GaussianBlur(half, (0, 0), sigmaX=2.2)
+    glow = cv2.resize(glow_half, (w, h), interpolation=cv2.INTER_LINEAR)
     return np.clip(frame + layer * 0.42 + glow * 0.82, 0.0, 1.0)
 
 
@@ -383,11 +390,40 @@ class LoadedScene:
         if not self.layers:
             raise RuntimeError(f"Scene {self.id} has no layers in {layers_dir}")
 
+        # Optional local 2.5D Depth-Map for single-layer shots
+        self.depth_map: np.ndarray | None = None
+        self.depth_strength = float(scene.get("depth_strength", 0.45))
+        depth_path = project_dir / "scenes" / self.id / "depth_map.png"
+        if len(self.layers) == 1 and scene.get("depth_25d", True) and depth_path.is_file():
+            dm = Image.open(depth_path).convert("L").resize((width, height), Image.Resampling.BILINEAR)
+            self.depth_map = (np.asarray(dm, dtype=np.float32) / 255.0) - 0.35
+            yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+            self._grid_x = xx
+            self._grid_y = yy
+
     def render_at(self, local_t: float, zoom_boost: float = 1.0) -> np.ndarray:
         t_norm = max(0.0, min(1.0, local_t / max(0.01, self.duration)))
         theta = 2.0 * math.pi * t_norm
         cam_pos, yaw, pitch = camera_at_preset(self.camera_preset, self.tier, t_norm, motion_mult=self.motion_mult)
         frame: np.ndarray | None = None
+
+        if self.depth_map is not None and len(self.layers) == 1:
+            meta, arr = self.layers[0]
+            m = meta.get("motion", {})
+            sc_breathe = 1.0 + float(m.get("scale_breathe", 0.0)) * math.sin(math.pi * t_norm)
+            zoom = max(1.08, (self.base_zoom + 0.04) * zoom_boost * sc_breathe)
+            cx, cy = self.width * 0.5, self.height * 0.5
+            # Depth-coupled perspective displacement: near objects (depth > 0) shift stronger than background
+            k_xy = self.depth_strength * (self.width / 1080.0) * 0.72
+            k_z = self.depth_strength * 0.0011
+            shift_x = cam_pos[0] * k_xy
+            shift_y = cam_pos[1] * k_xy
+            dolly_scale = 1.0 + cam_pos[2] * k_z * (self.depth_map + 0.4)
+
+            map_x = cx + (self._grid_x - cx) / (zoom * dolly_scale) + shift_x * (self.depth_map + 0.15)
+            map_y = cy + (self._grid_y - cy) / (zoom * dolly_scale) + shift_y * (self.depth_map + 0.15)
+            frame = cv2.remap(arr[..., :3], map_x.astype(np.float32), map_y.astype(np.float32), interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            return apply_fx(frame, self.fx_type, self.particles, t_norm, cam_pos[0], cam_pos[1])
 
         for li, (meta, arr) in enumerate(self.layers):
             z = float(meta["z"])
@@ -418,9 +454,9 @@ class LoadedScene:
                 extra_scale=sc_breathe,
             )
             if li == 0:
-                frame = cv2.warpPerspective(arr[..., :3], Hmat, (self.width, self.height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+                frame = cv2.warpPerspective(arr[..., :3], Hmat, (self.width, self.height), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             else:
-                warped = cv2.warpPerspective(arr, Hmat, (self.width, self.height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+                warped = cv2.warpPerspective(arr, Hmat, (self.width, self.height), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
                 a = np.clip(warped[..., 3:4] * a_mul, 0.0, 1.0)
                 frame = warped[..., :3] * a + frame * (1.0 - a)
 
@@ -429,7 +465,6 @@ class LoadedScene:
 
 
 def build_narration_track(project_dir: Path, project: dict[str, Any], timeline: list[dict[str, Any]], total_dur: float) -> tuple[Path | None, bool]:
-    """Assemble continuous or per-scene WAVs into one time-aligned 48kHz stereo track."""
     total_samples = max(SAMPLE_RATE, int(round(total_dur * SAMPLE_RATE)))
     mix = np.zeros((total_samples, 2), dtype=np.float32)
     has_speech = False
@@ -483,11 +518,13 @@ def mux_audio_and_video(
     video_only_mp4: Path,
     narration_wav: Path | None,
     bgm_wav: Path | None,
+    sfx_wav: Path | None,
     bgm_cfg: dict[str, Any],
+    sfx_cfg: dict[str, Any],
     total_dur: float,
     final_mp4: Path,
 ) -> None:
-    if narration_wav is None and bgm_wav is None:
+    if narration_wav is None and bgm_wav is None and sfx_wav is None:
         video_only_mp4.replace(final_mp4)
         return
 
@@ -496,49 +533,62 @@ def mux_audio_and_video(
     fade_in = float(bgm_cfg.get("fade_in", 1.0))
     fade_out = float(bgm_cfg.get("fade_out", 1.6))
     fade_out_start = max(0.0, total_dur - fade_out)
+    sfx_vol = float(sfx_cfg.get("volume", 0.42))
 
-    if narration_wav is not None and bgm_wav is not None:
-        ratio = max(2.0, min(12.0, abs(duck_db) * 0.5))
-        filter_complex = (
-            f"[1:a]aresample=48000,asplit=2[vo_main][vo_sc];"
-            f"[2:a]aresample=48000,volume={bgm_vol:.3f},"
-            f"afade=t=in:st=0:d={fade_in:.2f},afade=t=out:st={fade_out_start:.2f}:d={fade_out:.2f}[bgm_pre];"
-            f"[bgm_pre][vo_sc]sidechaincompress=threshold=0.02:ratio={ratio:.1f}:attack=35:release=320[bgm_ducked];"
-            f"[vo_main][bgm_ducked]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]"
+    inputs = ["-i", str(video_only_mp4)]
+    idx_vo = idx_bgm = idx_sfx = None
+    next_i = 1
+    if narration_wav is not None:
+        inputs.extend(["-i", str(narration_wav)])
+        idx_vo = next_i
+        next_i += 1
+    if bgm_wav is not None:
+        inputs.extend(["-i", str(bgm_wav)])
+        idx_bgm = next_i
+        next_i += 1
+    if sfx_wav is not None:
+        inputs.extend(["-i", str(sfx_wav)])
+        idx_sfx = next_i
+        next_i += 1
+
+    fc_parts: list[str] = []
+    mix_labels: list[str] = []
+
+    if idx_vo is not None:
+        if idx_bgm is not None:
+            fc_parts.append(f"[{idx_vo}:a]aresample=48000,asplit=2[vo_main][vo_sc]")
+        else:
+            fc_parts.append(f"[{idx_vo}:a]aresample=48000[vo_main]")
+        mix_labels.append("[vo_main]")
+
+    if idx_bgm is not None:
+        fc_parts.append(
+            f"[{idx_bgm}:a]aresample=48000,volume={bgm_vol:.3f},"
+            f"afade=t=in:st=0:d={fade_in:.2f},afade=t=out:st={fade_out_start:.2f}:d={fade_out:.2f}[bgm_pre]"
         )
-        cmd = [
-            "ffmpeg", "-y",
-            "-i", str(video_only_mp4),
-            "-i", str(narration_wav),
-            "-i", str(bgm_wav),
-            "-filter_complex", filter_complex,
-            "-map", "0:v:0", "-map", "[aout]",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-            "-shortest", "-movflags", "+faststart", str(final_mp4),
-        ]
-    elif narration_wav is not None:
-        cmd = [
-            "ffmpeg", "-y",
-            "-i", str(video_only_mp4),
-            "-i", str(narration_wav),
-            "-filter_complex", "[1:a]aresample=48000,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]",
-            "-map", "0:v:0", "-map", "[aout]",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-            "-shortest", "-movflags", "+faststart", str(final_mp4),
-        ]
-    else:
-        assert bgm_wav is not None
-        cmd = [
-            "ffmpeg", "-y",
-            "-i", str(video_only_mp4),
-            "-i", str(bgm_wav),
-            "-filter_complex",
-            f"[1:a]aresample=48000,volume={bgm_vol:.3f},afade=t=in:st=0:d={fade_in:.2f},afade=t=out:st={fade_out_start:.2f}:d={fade_out:.2f},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]",
-            "-map", "0:v:0", "-map", "[aout]",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-            "-shortest", "-movflags", "+faststart", str(final_mp4),
-        ]
+        if idx_vo is not None:
+            ratio = max(2.0, min(12.0, abs(duck_db) * 0.5))
+            fc_parts.append(f"[bgm_pre][vo_sc]sidechaincompress=threshold=0.02:ratio={ratio:.1f}:attack=35:release=320[bgm_ducked]")
+            mix_labels.append("[bgm_ducked]")
+        else:
+            mix_labels.append("[bgm_pre]")
 
+    if idx_sfx is not None:
+        fc_parts.append(f"[{idx_sfx}:a]aresample=48000,volume={sfx_vol:.3f}[sfx_pre]")
+        mix_labels.append("[sfx_pre]")
+
+    if len(mix_labels) == 1:
+        fc_parts.append(f"{mix_labels[0]}loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]")
+    else:
+        fc_parts.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]")
+
+    cmd = [
+        "ffmpeg", "-y", *inputs,
+        "-filter_complex", ";".join(fc_parts),
+        "-map", "0:v:0", "-map", "[aout]",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        "-shortest", "-movflags", "+faststart", str(final_mp4),
+    ]
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"Audio/video muxing failed: {res.stderr[-600:]}")
@@ -552,17 +602,26 @@ def write_status(status_path: Path, state: str, progress: float, message: str, e
     status_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def render_project(project_dir: Path) -> dict[str, Any]:
+def render_project(project_dir: Path, quality: str = "final") -> dict[str, Any]:
     pdir, project = load_project(project_dir)
     vid_cfg = project.get("video", {})
-    W = int(vid_cfg.get("width", 1080))
-    H = int(vid_cfg.get("height", 1920))
-    FPS = int(vid_cfg.get("fps", 60))
-    FOCAL = float(vid_cfg.get("focal_length", 1400.0))
+    base_W = int(vid_cfg.get("width", 1080))
+    base_H = int(vid_cfg.get("height", 1920))
+    base_FPS = int(vid_cfg.get("fps", 60))
+
+    is_draft = quality == "draft"
+    W = max(360, (base_W // 2) & ~1) if is_draft else base_W
+    H = max(360, (base_H // 2) & ~1) if is_draft else base_H
+    FPS = min(30, base_FPS) if is_draft else base_FPS
+    FOCAL = float(vid_cfg.get("focal_length", 1400.0)) * (W / max(1, base_W))
     VIGNETTE = create_vignette(W, H, float(vid_cfg.get("vignette", 0.15)))
-    crf = str(vid_cfg.get("crf", 16))
-    preset = str(vid_cfg.get("preset", "medium"))
-    out_name = vid_cfg.get("output_name", "final_video_60fps.mp4")
+    crf = "23" if is_draft else str(vid_cfg.get("crf", 16))
+    preset = "ultrafast" if is_draft else str(vid_cfg.get("preset", "medium"))
+    out_name = "draft_preview_30fps.mp4" if is_draft else vid_cfg.get("output_name", "final_video_60fps.mp4")
+
+    grade_preset = vid_cfg.get("color_grade", "none")
+    grade_strength = float(vid_cfg.get("grade_strength", 0.72))
+    film_grain = 0.0 if is_draft else float(vid_cfg.get("film_grain", 0.0))
 
     pacing_cfg = PACING_PRESETS.get(project.get("pacing", "dynamic"), PACING_PRESETS["dynamic"])
     motion_mult = float(pacing_cfg["motion_mult"])
@@ -573,7 +632,7 @@ def render_project(project_dir: Path) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     status_path = out_dir / "render_status.json"
 
-    write_status(status_path, "running", 0.02, "Loading scenes and kinetic timeline...")
+    write_status(status_path, "running", 0.02, f"Loading scenes ({quality}: {W}x{H} @ {FPS}fps)...")
     timeline, total_dur = compute_scene_timeline(project)
     if total_dur <= 0:
         raise RuntimeError("Project contains no scenes.")
@@ -587,6 +646,7 @@ def render_project(project_dir: Path) -> dict[str, Any]:
     if sub_cfg.get("export_ass", True):
         export_ass(cues, W, H, sub_cfg, out_dir / "subtitles.ass")
     sub_comp = SubtitleCompositor(cues, W, H, sub_cfg)
+    hook_comp = HookTitleCompositor(project.get("hook", {}), W, H)
 
     bgm_cfg = project.get("bgm", {})
     bgm_wav: Path | None = None
@@ -596,6 +656,15 @@ def render_project(project_dir: Path) -> dict[str, Any]:
             prepare_bgm(pdir, project, duration_override=total_dur)
         if bgm_candidate.is_file():
             bgm_wav = bgm_candidate
+
+    sfx_cfg = project.get("sfx", {})
+    sfx_wav: Path | None = None
+    if sfx_cfg.get("enabled", True):
+        sfx_candidate = pdir / "audio" / "sfx_track.wav"
+        if not sfx_candidate.is_file():
+            build_sfx_track(pdir, project)
+        if sfx_candidate.is_file():
+            sfx_wav = sfx_candidate
 
     video_tmp = out_dir / "_video_only.mp4"
     final_mp4 = out_dir / out_name
@@ -610,7 +679,6 @@ def render_project(project_dir: Path) -> dict[str, Any]:
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdin is not None
 
-    # Sample 1 midpoint keyframe per scene (up to 6 shots) for visual QA
     qa_indices: dict[int, str] = {}
     for ti in timeline[:6]:
         mid_t = 0.5 * (float(ti["cut_start"]) + float(ti["cut_end"]))
@@ -618,7 +686,7 @@ def render_project(project_dir: Path) -> dict[str, Any]:
         qa_indices[idx_k] = f"{ti['id']} @ {mid_t:.1f}s"
     qa_frames: dict[str, np.ndarray] = {}
 
-    for idx in range(n_frames):
+    def _render_frame(idx: int) -> tuple[int, np.ndarray]:
         t_sec = idx / FPS
         active = [(i, sc) for i, sc in enumerate(loaded) if sc.start <= t_sec <= sc.end + 1e-6]
         if not active:
@@ -634,14 +702,24 @@ def render_project(project_dir: Path) -> dict[str, Any]:
             frame = blend_transition(sc_a, sc_b, t_sec - sc_a.start, t_sec - sc_b.start, alpha, sc_a.transition)
 
         frame = np.clip(frame * VIGNETTE, 0.0, 1.0)
+        if grade_preset != "none" or film_grain > 0.0:
+            frame = apply_color_grade(frame, preset=grade_preset, strength=grade_strength, grain_amount=film_grain, seed=idx)
+        frame = hook_comp.overlay_at(frame, t_sec)
         frame = sub_comp.overlay_at(frame, t_sec)
         u8 = (np.clip(frame, 0.0, 1.0) * 255.0).astype(np.uint8)
-        proc.stdin.write(u8.tobytes())
+        return idx, u8
 
-        if idx in qa_indices:
-            qa_frames[qa_indices[idx]] = u8.copy()
-        if idx % max(1, FPS) == 0:
-            write_status(status_path, "running", 0.05 + 0.80 * (idx / n_frames), f"Rendering frame {idx}/{n_frames} ({t_sec:.1f}s / {total_dur:.1f}s)")
+    workers = min(8, max(2, os.cpu_count() or 4))
+    batch_size = workers * 2
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for b0 in range(0, n_frames, batch_size):
+            b1 = min(n_frames, b0 + batch_size)
+            rendered = list(pool.map(_render_frame, range(b0, b1)))
+            for idx, u8 in rendered:
+                proc.stdin.write(u8.tobytes())
+                if idx in qa_indices:
+                    qa_frames[qa_indices[idx]] = u8.copy()
+            write_status(status_path, "running", 0.05 + 0.80 * (b1 / n_frames), f"[{quality.upper()}] Rendered {b1}/{n_frames} frames...")
 
     proc.stdin.close()
     err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
@@ -649,10 +727,11 @@ def render_project(project_dir: Path) -> dict[str, Any]:
         write_status(status_path, "failed", 0.0, f"ffmpeg failed: {err[-400:]}")
         raise RuntimeError(f"ffmpeg failed: {err[-600:]}")
 
-    write_status(status_path, "running", 0.88, "Mixing narration & BGM with sidechain ducking...")
+    write_status(status_path, "running", 0.88, "Mixing voice + ducked BGM + transition SFX...")
     narration_wav, _ = build_narration_track(pdir, project, timeline, total_dur)
-    mux_audio_and_video(video_tmp, narration_wav, bgm_wav, bgm_cfg, total_dur, final_mp4)
+    mux_audio_and_video(video_tmp, narration_wav, bgm_wav, sfx_wav, bgm_cfg, sfx_cfg, total_dur, final_mp4)
 
+    qa_sheet = qa_dir / ("qa_draft_keyframes.png" if is_draft else "qa_video_keyframes.png")
     aspect = W / H
     ch = 640
     cw = max(240, int(round(ch * aspect)))
@@ -665,28 +744,31 @@ def render_project(project_dir: Path) -> dict[str, Any]:
         sheet.paste(im, (x, y))
         draw.rectangle([x - 2, y - 2, x + cw + 1, y + ch + 1], outline=(76, 94, 130), width=2)
         draw.text((x + 4, pad + 14), lbl, fill=(235, 242, 255))
-    qa_sheet = qa_dir / "qa_video_keyframes.png"
     sheet.save(qa_sheet)
 
     result = {
         "ok": True,
+        "quality": quality,
         "output_mp4": str(final_mp4),
-        "duration": total_dur,
+        "width": W,
+        "height": H,
         "fps": FPS,
+        "duration": total_dur,
         "size_mb": round(final_mp4.stat().st_size / 1024 / 1024, 2),
         "subtitles_srt": str(out_dir / "subtitles.srt"),
         "subtitles_ass": str(out_dir / "subtitles.ass"),
         "qa_keyframes": str(qa_sheet),
     }
-    write_status(status_path, "done", 1.0, "Render complete.", result)
+    write_status(status_path, "done", 1.0, f"{quality.upper()} render complete.", result)
     return result
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Render multi-scene 60fps 2.5D parallax video.")
     parser.add_argument("--project", required=True, help="Path to NanoVideoBanano project directory")
+    parser.add_argument("--quality", default="final", choices=["final", "draft"], help="final (full res 60fps) or draft (half res 30fps)")
     args = parser.parse_args()
-    res = render_project(Path(args.project))
+    res = render_project(Path(args.project), quality=args.quality)
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 

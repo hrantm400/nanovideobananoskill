@@ -102,7 +102,15 @@ def build_global_cues(project_dir: Path, project: dict[str, Any]) -> list[dict[s
             st = min(max_end - 0.05, offset + float(item["start"]))
             en = min(max_end, offset + float(item["end"]))
             if en > st and str(item.get("word", "")).strip():
-                all_words.append({"word": str(item["word"]).strip(), "start": round(st, 4), "end": round(en, 4)})
+                all_words.append(
+                    {
+                        "word": str(item["word"]).strip(),
+                        "start": round(st, 4),
+                        "end": round(en, 4),
+                        "speaker": item.get("speaker", ""),
+                        "accent_color": item.get("accent_color", ""),
+                    }
+                )
     else:
         for tinfo, sc in zip(timeline, scenes):
             words_rel = sc.get("words_file")
@@ -243,12 +251,14 @@ def render_cue_rgba(
     is_upper = style == "bold_impact"
     font = _load_font(base_size, bold=(style != "anime_cinema"))
 
-    accent_rgb = hex_to_rgb(sub_cfg.get("accent_color", "#FFD54F"))
+    words = cue["words"]
+    active_word = words[active_word_idx] if 0 <= active_word_idx < len(words) else words[0]
+    word_accent = active_word.get("accent_color") or words[0].get("accent_color") or ""
+    accent_rgb = hex_to_rgb(word_accent or sub_cfg.get("accent_color", "#FFD54F"))
     text_rgb = hex_to_rgb(sub_cfg.get("text_color", "#FFFFFF"), (255, 255, 255))
     bg_opacity = float(sub_cfg.get("bg_opacity", 0.72))
     pos = sub_cfg.get("position", "bottom")
 
-    words = cue["words"]
     if style == "typewriter_box" and active_word_idx >= 0:
         visible_words = words[: active_word_idx + 1]
     else:
@@ -360,6 +370,132 @@ def render_cue_rgba(
     if alpha_mul < 1.0:
         arr[..., 3] *= max(0.0, alpha_mul)
     return arr
+
+
+def render_hook_rgba(
+    hook_cfg: dict[str, Any],
+    width: int,
+    height: int,
+    alpha_mul: float = 1.0,
+    y_shift_px: float = 0.0,
+) -> np.ndarray:
+    """Render animated opening Hook Title Card in the upper-middle safe zone."""
+    title = (hook_cfg.get("title") or "").strip()
+    subtitle = (hook_cfg.get("subtitle") or "").strip()
+    if not title or not hook_cfg.get("enabled", False):
+        return np.zeros((height, width, 4), dtype=np.float32)
+
+    scale = width / 1080.0
+    style = hook_cfg.get("style", "cinema_glow")
+    accent_rgb = hex_to_rgb(hook_cfg.get("accent_color", "#FFD54F"))
+    f_title = _load_font(max(24, int(round(64 * scale))), bold=True)
+    f_sub = _load_font(max(16, int(round(30 * scale))), bold=False)
+
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    tw = draw.textlength(title, font=f_title)
+    sw = draw.textlength(subtitle, font=f_sub) if subtitle else 0.0
+
+    # Wrap title cleanly if wider than 82% frame width
+    max_w = width * 0.82
+    title_lines: list[str] = []
+    if tw <= max_w:
+        title_lines = [title]
+    else:
+        cur: list[str] = []
+        for tok in title.split():
+            cand = " ".join(cur + [tok])
+            if cur and draw.textlength(cand, font=f_title) > max_w:
+                title_lines.append(" ".join(cur))
+                cur = [tok]
+            else:
+                cur.append(tok)
+        if cur:
+            title_lines.append(" ".join(cur))
+
+    line_h = int(round(74 * scale))
+    block_w = min(int(max_w), int(max([draw.textlength(ln, font=f_title) for ln in title_lines] + [sw])))
+    total_h = line_h * len(title_lines) + (int(44 * scale) if subtitle else 0)
+    top_y = int(height * 0.16 + y_shift_px * scale)
+    pad_x = int(34 * scale)
+    pad_y = int(20 * scale)
+
+    if style in ("glass_badge", "bold_reel"):
+        bg_col = (14, 18, 30, 210) if style == "glass_badge" else (12, 12, 18, 232)
+        border_col = (*accent_rgb, 185) if style == "bold_reel" else (255, 255, 255, 78)
+        draw.rounded_rectangle(
+            [int((width - block_w) * 0.5 - pad_x), top_y - pad_y, int((width + block_w) * 0.5 + pad_x), top_y + total_h + pad_y],
+            radius=int(20 * scale),
+            fill=bg_col,
+            outline=border_col,
+            width=max(2, int(3 * scale)),
+        )
+
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0)) if style == "cinema_glow" else None
+    g_draw = ImageDraw.Draw(glow) if glow else None
+
+    cy = top_y
+    for ln in title_lines:
+        lw = draw.textlength(ln, font=f_title)
+        cx = (width - lw) * 0.5
+        if g_draw:
+            g_draw.text((cx, cy), ln, font=f_title, fill=(*accent_rgb, 210))
+        draw.text(
+            (cx, cy),
+            ln,
+            font=f_title,
+            fill=(255, 255, 255, 255),
+            stroke_width=max(2, int(4.5 * scale)),
+            stroke_fill=(10, 12, 22, 245),
+        )
+        cy += line_h
+
+    if subtitle:
+        cx_s = (width - sw) * 0.5
+        draw.text(
+            (cx_s, cy + int(4 * scale)),
+            subtitle,
+            font=f_sub,
+            fill=(*accent_rgb, 255),
+            stroke_width=max(1, int(2.5 * scale)),
+            stroke_fill=(10, 12, 22, 235),
+        )
+
+    if glow is not None:
+        img = Image.alpha_composite(glow.filter(ImageFilter.GaussianBlur(radius=max(5.0, 11.0 * scale))), img)
+
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    if alpha_mul < 1.0:
+        arr[..., 3] *= max(0.0, alpha_mul)
+    return arr
+
+
+class HookTitleCompositor:
+    """Animated opening Hook Title Card compositor with quantized frame caching."""
+
+    def __init__(self, hook_cfg: dict[str, Any], width: int, height: int) -> None:
+        self.cfg = hook_cfg or {}
+        self.width = width
+        self.height = height
+        self.enabled = bool(self.cfg.get("enabled", False)) and bool((self.cfg.get("title") or "").strip())
+        self.duration = max(0.6, float(self.cfg.get("duration", 1.9)))
+        self._cache: dict[tuple[int, int], np.ndarray] = {}
+
+    def overlay_at(self, frame_rgb: np.ndarray, t_sec: float) -> np.ndarray:
+        if not self.enabled or t_sec > self.duration:
+            return frame_rgb
+        fade_in = min(1.0, t_sec / 0.35)
+        fade_out = min(1.0, (self.duration - t_sec) / 0.35)
+        alpha = max(0.0, min(fade_in, fade_out))
+        slide = (1.0 - (1.0 - (1.0 - fade_in) ** 3)) * 24.0
+        key = (int(round(alpha * 12)), int(round(slide / 3.0)))
+        if key not in self._cache:
+            if len(self._cache) > 24:
+                self._cache.clear()
+            self._cache[key] = render_hook_rgba(self.cfg, self.width, self.height, alpha_mul=key[0] / 12.0, y_shift_px=key[1] * 3.0)
+        ov = self._cache[key]
+        a = ov[..., 3:4]
+        return ov[..., :3] * a + frame_rgb * (1.0 - a)
 
 
 class SubtitleCompositor:

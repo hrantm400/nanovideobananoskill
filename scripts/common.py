@@ -59,6 +59,22 @@ TRANSITION_PRESETS = [
     "cut",
 ]
 
+COLOR_GRADES: dict[str, str] = {
+    "none": "None (Original Colors)",
+    "anime_twilight": "Anime Twilight (Coral Highlights & Indigo Shadows)",
+    "teal_orange": "Teal & Orange (Cinema Blockbuster)",
+    "warm_cinema": "Warm Cinema (Golden Film Emulsion)",
+    "cyber_neon": "Cyber Neon (Magenta Shadows & Electric Cyan)",
+    "vintage_film": "Vintage Film (Lifted Blacks & Nostalgic Fade)",
+    "bw_noir": "B&W Noir (High-Contrast Monochrome)",
+}
+
+HOOK_STYLES: dict[str, str] = {
+    "cinema_glow": "Cinema Glow (Gradient Banner + Glowing Title)",
+    "glass_badge": "Glass Badge (Frosted Pill Header)",
+    "bold_reel": "Bold Reel (High-Contrast Accent Hook)",
+}
+
 
 def load_env_files(project_dir: Path | None = None) -> dict[str, str]:
     """Load key=value pairs from untracked .env.local files without mutating real env unless absent."""

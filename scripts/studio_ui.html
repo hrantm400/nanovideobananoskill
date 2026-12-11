@@ -128,9 +128,11 @@
   </div>
   <div class="toolbar">
     <button id="btnSave">Save</button>
-    <button class="accent2" id="btnGenTTS">Generate Voice</button>
-    <button class="accent2" id="btnGenBGM">Generate BGM</button>
-    <button class="primary" id="btnRender">Render 60fps MP4</button>
+    <button id="btnDepth">Depth Maps</button>
+    <button class="accent2" id="btnGenTTS">Voice</button>
+    <button class="accent2" id="btnGenBGM">BGM + SFX</button>
+    <button class="accent2" id="btnDraft">Draft 540p</button>
+    <button class="primary" id="btnRender">Render 60fps</button>
   </div>
 </header>
 
@@ -171,7 +173,7 @@
       <button class="active" data-tab="scene">Scene</button>
       <button data-tab="subtitles">Subtitles</button>
       <button data-tab="voice">Voice &amp; Keys</button>
-      <button data-tab="bgm">Music</button>
+      <button data-tab="bgm">Music &amp; SFX</button>
     </div>
     <div class="scroll" id="tabBody"></div>
   </section>
@@ -286,13 +288,15 @@ function renderInspector() {
     const modeOpts = (providers.narration_modes || ["continuous","per_scene"]).map(m => `<option value="${m}" ${(project.narration_mode||"continuous")===m?"selected":""}>${m}</option>`).join("");
     const audioFile = project.narration_mode === "continuous" ? project.audio_full_file : sc.audio_file;
     const audioTag = audioFile ? `<audio controls src="/files/${audioFile}?t=${Date.now()}"></audio>` : `<div class="hint">No voice WAV generated yet.</div>`;
+    const v = project.video = project.video || {};
+    const gradeOpts = Object.entries(providers.color_grades || {none:"None"}).map(([k, lbl]) => `<option value="${k}" ${(v.color_grade||"none")===k?"selected":""}>${lbl}</option>`).join("");
     body.innerHTML = `
       <div class="row-2">
         <div class="field"><label>Pacing</label><select id="pPace">${paceOpts}</select></div>
         <div class="field"><label>Narration Mode</label><select id="pMode">${modeOpts}</select></div>
       </div>
       <div class="field"><label>Trigger Keyword (${sc.id})</label><input type="text" id="fTrig" placeholder="e.g. ветер" value="${sc.trigger_word || ""}" /></div>
-      <div class="field"><label>Shot Beat / Line (${sc.id})</label><textarea id="fNarr" style="min-height:54px;">${sc.narration || ""}</textarea></div>
+      <div class="field"><label>Shot Beat / Line (${sc.id})</label><textarea id="fNarr" style="min-height:50px;">${sc.narration || ""}</textarea></div>
       <div class="row-2">
         <div class="field"><label>Camera Preset</label><select id="fCam">${camOpts}</select></div>
         <div class="field"><label>3D Depth</label><select id="fDepth">
@@ -306,10 +310,15 @@ function renderInspector() {
         <div class="field"><label>Transition Out</label><select id="fTrans">${trOpts}</select></div>
       </div>
       <div class="row-2">
-        <div class="field"><label>Duration (sec)</label><input type="number" step="0.1" min="0.9" id="fDur" value="${sc.duration || 2.3}" /></div>
-        <div class="field"><label>FX Count</label><input type="number" min="0" max="150" id="fFxCnt" value="${(sc.fx&&sc.fx.count)??32}" /></div>
+        <div class="field"><label><input type="checkbox" id="fD25" ${sc.depth_25d!==false?"checked":""} style="width:auto;margin-right:6px;">Local 2.5D Depth</label><input type="range" min="0.1" max="0.9" step="0.05" id="fDStr" value="${sc.depth_strength??0.45}" /></div>
+        <div class="field"><label>FX Count / Dur (s)</label><div class="row-2"><input type="number" min="0" max="150" id="fFxCnt" value="${(sc.fx&&sc.fx.count)??32}" /><input type="number" step="0.1" min="0.9" id="fDur" value="${sc.duration || 2.3}" /></div></div>
       </div>
-      <div class="field"><label>Full Story Script (Continuous)</label><textarea id="pStory" style="min-height:58px;">${project.story || ""}</textarea></div>
+      <div class="field"><label>Global Color Grade</label><select id="vGrade">${gradeOpts}</select></div>
+      <div class="row-2">
+        <div class="field"><label>Grade Strength (${Number(v.grade_strength??0.65).toFixed(2)})</label><input type="range" min="0" max="1" step="0.05" id="vGStr" value="${v.grade_strength??0.65}" /></div>
+        <div class="field"><label>Film Grain (${Number(v.film_grain??0.012).toFixed(3)})</label><input type="range" min="0" max="0.04" step="0.002" id="vGrain" value="${v.film_grain??0.012}" /></div>
+      </div>
+      <div class="field"><label>Full Story Script (Supports "Role: text")</label><textarea id="pStory" style="min-height:56px;">${project.story || ""}</textarea></div>
       <div class="field"><label>Voice Preview</label>${audioTag}</div>
       <button class="accent2" style="width:100%;" id="btnSyncCuts">Sync Cuts to Keywords</button>
     `;
@@ -324,6 +333,11 @@ function renderInspector() {
     $("fTrans").onchange = (e) => { sc.transition = e.target.value; renderSceneList(); };
     $("fDur").onchange = (e) => { sc.duration = Number(e.target.value) || 2.3; renderSceneList(); };
     $("fFxCnt").onchange = (e) => { sc.fx = sc.fx || {}; sc.fx.count = Number(e.target.value) || 0; };
+    $("fD25").onchange = (e) => { sc.depth_25d = e.target.checked; };
+    $("fDStr").oninput = (e) => { sc.depth_strength = Number(e.target.value); };
+    $("vGrade").onchange = (e) => { v.color_grade = e.target.value; };
+    $("vGStr").oninput = (e) => { v.grade_strength = Number(e.target.value); };
+    $("vGrain").oninput = (e) => { v.film_grain = Number(e.target.value); };
     $("btnSyncCuts").onclick = async () => {
       await saveProject();
       $("statusText").textContent = "Aligning cuts to spoken keywords...";
@@ -334,7 +348,9 @@ function renderInspector() {
     };
   } else if (activeTab === "subtitles") {
     const s = project.subtitles || {};
+    const h = project.hook = project.hook || { enabled: false, title: project.title || "", subtitle: "", duration: 1.8, style: "cinema_glow" };
     const stOpts = Object.entries(providers.subtitle_styles).map(([k, lbl]) => `<option value="${k}" ${s.style===k?"selected":""}>${lbl}</option>`).join("");
+    const hkOpts = Object.entries(providers.hook_styles || {cinema_glow:"Cinema Glow"}).map(([k, lbl]) => `<option value="${k}" ${(h.style||"cinema_glow")===k?"selected":""}>${lbl}</option>`).join("");
     body.innerHTML = `
       <div class="field"><label>Subtitle Preset</label><select id="sStyle">${stOpts}</select></div>
       <div class="row-2">
@@ -350,6 +366,14 @@ function renderInspector() {
         <div class="field"><label>Accent Color</label><input type="text" id="sAccent" value="${s.accent_color||"#FFD54F"}" /></div>
       </div>
       <div class="field"><label>Backdrop Opacity (${Number(s.bg_opacity??0.72).toFixed(2)})</label><input type="range" min="0" max="1" step="0.05" id="sBgOp" value="${s.bg_opacity??0.72}" /></div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+      <div class="field"><label><input type="checkbox" id="hEn" ${h.enabled?"checked":""} style="width:auto;margin-right:6px;">Opening Hook Title Card</label></div>
+      <div class="field"><label>Hook Title</label><input type="text" id="hTitle" value="${h.title||""}" /></div>
+      <div class="field"><label>Hook Subtitle</label><input type="text" id="hSub" value="${h.subtitle||""}" /></div>
+      <div class="row-2">
+        <div class="field"><label>Hook Style</label><select id="hStyle">${hkOpts}</select></div>
+        <div class="field"><label>Duration (s)</label><input type="number" step="0.1" min="0.8" max="4.0" id="hDur" value="${h.duration||1.8}" /></div>
+      </div>
     `;
     $("sStyle").onchange = (e) => { s.style = e.target.value; s.enabled = e.target.value !== "none"; scheduleSubPreview(); };
     $("sPos").onchange = (e) => { s.position = e.target.value; scheduleSubPreview(); };
@@ -357,6 +381,11 @@ function renderInspector() {
     $("sSize").oninput = (e) => { s.font_size = Number(e.target.value); scheduleSubPreview(); };
     $("sAccent").oninput = (e) => { s.accent_color = e.target.value; scheduleSubPreview(); };
     $("sBgOp").oninput = (e) => { s.bg_opacity = Number(e.target.value); scheduleSubPreview(); };
+    $("hEn").onchange = (e) => { h.enabled = e.target.checked; };
+    $("hTitle").oninput = (e) => { h.title = e.target.value; };
+    $("hSub").oninput = (e) => { h.subtitle = e.target.value; };
+    $("hStyle").onchange = (e) => { h.style = e.target.value; };
+    $("hDur").onchange = (e) => { h.duration = Number(e.target.value) || 1.8; };
   } else if (activeTab === "voice") {
     const t = project.tts || {};
     const pInfo = providers.tts.providers || {};
@@ -368,6 +397,7 @@ function renderInspector() {
     const voiceOpts = voices.map(v => `<option value="${v.id}" ${t.voice===v.id?"selected":""}>${v.label}</option>`).join("");
     const elOk = pInfo.elevenlabs && pInfo.elevenlabs.key_configured;
     const gmOk = pInfo["gemini-tts"] && pInfo["gemini-tts"].key_configured;
+    const spJson = JSON.stringify(project.speakers || {}, null, 2);
     body.innerHTML = `
       <div class="field"><label>TTS Provider</label><select id="tProv">${provOpts}</select></div>
       <div class="field"><label>Preset Voice</label><select id="tVoiceSel">${voiceOpts}</select></div>
@@ -376,7 +406,8 @@ function renderInspector() {
         <div class="field"><label>Rate (edge-tts)</label><input type="text" id="tRate" value="${t.rate||"+0%"}" /></div>
         <div class="field"><label>Model Override</label><input type="text" id="tModel" placeholder="optional" value="${t.model||""}" /></div>
       </div>
-      <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+      <div class="field"><label>Multi-Speaker Roles JSON ("Speaker: text")</label><textarea id="tSpeakers" style="font-family:monospace;font-size:11px;min-height:86px;">${spJson}</textarea></div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:12px 0;" />
       <div class="field">
         <label>ElevenLabs API Key ${elOk?'<span class="badge-ok">(Configured)</span>':'<span class="badge-warn">(Not set)</span>'}</label>
         <input type="password" id="kEleven" placeholder="Paste ELEVENLABS_API_KEY to save locally" />
@@ -390,7 +421,6 @@ function renderInspector() {
         <input type="text" id="kQwen" placeholder="http://127.0.0.1:8000" value="${t.endpoint||""}" />
       </div>
       <button class="accent2" style="width:100%;" id="btnSaveKeys">Save Keys to .env.local</button>
-      <div class="hint">Keys are stored strictly in untracked .env.local (chmod 600) and never returned in API responses.</div>
     `;
     $("tProv").onchange = (e) => {
       t.provider = e.target.value;
@@ -402,6 +432,10 @@ function renderInspector() {
     $("tVoice").oninput = (e) => { t.voice = e.target.value; };
     $("tRate").oninput = (e) => { t.rate = e.target.value; };
     $("tModel").oninput = (e) => { t.model = e.target.value; };
+    $("tSpeakers").onchange = (e) => {
+      try { project.speakers = JSON.parse(e.target.value || "{}"); $("statusText").textContent = "Updated speaker roles."; }
+      catch { $("statusText").textContent = "Invalid speakers JSON."; }
+    };
     $("kQwen").oninput = (e) => { t.endpoint = e.target.value; };
     $("btnSaveKeys").onclick = async () => {
       const payload = {};
@@ -415,6 +449,7 @@ function renderInspector() {
     };
   } else {
     const b = project.bgm || {};
+    const sx = project.sfx = project.sfx || { enabled: true, volume: 0.42 };
     const moodOpts = Object.entries(providers.bgm_moods).map(([k, lbl]) => `<option value="${k}" ${b.mood===k?"selected":""}>${lbl}</option>`).join("");
     body.innerHTML = `
       <div class="field"><label><input type="checkbox" id="bEn" ${b.enabled?"checked":""} style="width:auto;margin-right:6px;">Enable Background Music</label></div>
@@ -427,10 +462,14 @@ function renderInspector() {
       <div class="field"><label>Mood</label><select id="bMood">${moodOpts}</select></div>
       <div class="field"><label>Custom File Path / URL</label><input type="text" id="bPath" placeholder="/path/to/track.mp3 or https://..." value="${b.source==="url"?(b.url||""):(b.file||"")}" /></div>
       <div class="row-2">
-        <div class="field"><label>Volume (${Number(b.volume??0.28).toFixed(2)})</label><input type="range" min="0.05" max="0.8" step="0.02" id="bVol" value="${b.volume??0.28}" /></div>
+        <div class="field"><label>BGM Vol (${Number(b.volume??0.28).toFixed(2)})</label><input type="range" min="0.05" max="0.8" step="0.02" id="bVol" value="${b.volume??0.28}" /></div>
         <div class="field"><label>Ducking (${b.duck_db??-14} dB)</label><input type="range" min="-24" max="-4" step="1" id="bDuck" value="${b.duck_db??-14}" /></div>
       </div>
-      <div class="field"><label>Audition Generated BGM</label><audio id="bgmPlayer" controls src="/files/audio/bgm.wav?t=${Date.now()}"></audio></div>
+      <div class="field"><label>Audition BGM</label><audio id="bgmPlayer" controls src="/files/audio/bgm.wav?t=${Date.now()}"></audio></div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+      <div class="field"><label><input type="checkbox" id="xEn" ${sx.enabled!==false?"checked":""} style="width:auto;margin-right:6px;">Enable Transition SFX (Whoosh / Punch / Shimmer)</label></div>
+      <div class="field"><label>SFX Volume (${Number(sx.volume??0.42).toFixed(2)})</label><input type="range" min="0.05" max="1.0" step="0.05" id="xVol" value="${sx.volume??0.42}" /></div>
+      <div class="field"><label>Audition Transition SFX Track</label><audio controls src="/files/audio/sfx_track.wav?t=${Date.now()}"></audio></div>
     `;
     $("bEn").onchange = (e) => { b.enabled = e.target.checked; };
     $("bSrc").onchange = (e) => { b.source = e.target.value; };
@@ -438,6 +477,8 @@ function renderInspector() {
     $("bPath").oninput = (e) => { if (b.source === "url") b.url = e.target.value; else b.file = e.target.value; };
     $("bVol").oninput = (e) => { b.volume = Number(e.target.value); };
     $("bDuck").oninput = (e) => { b.duck_db = Number(e.target.value); };
+    $("xEn").onchange = (e) => { sx.enabled = e.target.checked; };
+    $("xVol").oninput = (e) => { sx.volume = Number(e.target.value); };
   }
 }
 
@@ -480,9 +521,15 @@ document.querySelectorAll(".tabs button").forEach((btn) => {
 });
 
 $("btnSave").onclick = async () => { await saveProject(); $("statusText").textContent = "Saved project.json."; };
+$("btnDepth").onclick = async () => {
+  await saveProject();
+  $("statusText").textContent = "Generating local 2.5D Depth-Anything-V2 maps...";
+  const res = await api("/api/depth/generate", "POST", {});
+  $("statusText").textContent = `Depth maps ready (${res.backend}).`;
+};
 $("btnGenTTS").onclick = async () => {
   await saveProject();
-  $("statusText").textContent = "Generating voiceover for all scenes...";
+  $("statusText").textContent = "Generating voiceover...";
   const out = await api("/api/tts/generate", "POST", {});
   project = out.project;
   renderSceneList(); renderInspector();
@@ -490,17 +537,18 @@ $("btnGenTTS").onclick = async () => {
 };
 $("btnGenBGM").onclick = async () => {
   await saveProject();
-  $("statusText").textContent = "Generating royalty-free BGM...";
-  await api("/api/bgm/generate", "POST", {});
+  $("statusText").textContent = "Generating royalty-free BGM + transition SFX...";
+  await Promise.all([api("/api/bgm/generate", "POST", {}), api("/api/sfx/generate", "POST", {})]);
   if (activeTab === "bgm") renderInspector();
-  $("statusText").textContent = "BGM ready (audio/bgm.wav).";
+  $("statusText").textContent = "BGM & SFX tracks ready.";
 };
 
 let pollHandle = null;
-$("btnRender").onclick = async () => {
+async function startRender(quality) {
   await saveProject();
   $("btnRender").disabled = true;
-  await api("/api/render/start", "POST", {});
+  $("btnDraft").disabled = true;
+  await api("/api/render/start", "POST", { quality });
   clearInterval(pollHandle);
   pollHandle = setInterval(async () => {
     const st = await api("/api/render/status");
@@ -509,15 +557,20 @@ $("btnRender").onclick = async () => {
     if (st.state === "done" || st.state === "failed") {
       clearInterval(pollHandle);
       $("btnRender").disabled = false;
+      $("btnDraft").disabled = false;
       if (st.state === "done") {
-        const outName = (project.video && project.video.output_name) || "final_video_60fps.mp4";
+        const outName = quality === "draft" ? "draft_preview_30fps.mp4" : ((project.video && project.video.output_name) || "final_video_60fps.mp4");
         $("dlMp4").href = `/files/output/${outName}`;
         $("dlMp4").style.display = "inline";
-        $("modeVideo").click();
+        $("modeVideo").classList.add("active"); $("modeParallax").classList.remove("active");
+        $("parallaxFrame").style.display = "none"; $("finalPlayer").style.display = "block";
+        $("finalPlayer").src = `/files/output/${outName}?t=${Date.now()}`;
       }
     }
-  }, 900);
-};
+  }, 600);
+}
+$("btnDraft").onclick = () => startRender("draft");
+$("btnRender").onclick = () => startRender("final");
 
 (async () => {
   [project, providers] = await Promise.all([api("/api/project"), api("/api/providers")]);

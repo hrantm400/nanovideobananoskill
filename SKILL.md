@@ -2,29 +2,30 @@
 name: nanovideobananoskill
 description: >-
   End-to-end story-to-video skill for Google Antigravity powered by Nano Banana 3
-  (`image-generator`) with keyword-synced rapid shot switching, hybrid 2.5D RGBA
-  parallax animation, continuous multi-provider TTS voiceover (free `edge-tts`,
-  local `kittentts`/`kokoro`/`qwen3-tts`, or API-key `gemini-tts`/`elevenlabs`),
-  6 animated subtitle styles with `.srt`/`.ass` export, royalty-free CC0 BGM with
-  auto-ducking, and an interactive local Studio Web UI. Use whenever the user shares
-  a story, script, or concept and asks to create a dynamic multi-shot animated
-  video, reel, or story with Nano Banana 3, voiceover, subtitles, music, or UI.
+  (`image-generator`) with keyword-synced rapid shot switching, hybrid RGBA +
+  local Depth-Anything-V2 ONNX 2.5D parallax, continuous single/multi-speaker TTS
+  voiceover (free `edge-tts`, local `kittentts`/`kokoro`/`qwen3-tts`, or API-key
+  `gemini-tts`/`elevenlabs`), 6 animated subtitle styles + Hook Title Card,
+  cinema CC0 BGM + transition SFX with auto-ducking, unified Color Grading,
+  fast 540p Draft & multi-core 60fps MP4 rendering, and an interactive Studio Web UI.
+  Use whenever the user shares a story, dialogue, or concept and asks to create a
+  dynamic multi-shot animated video, reel, or story with Nano Banana 3.
 ---
 
 # NanoVideoBanano Skill
 
-Turn a short story, prompt, or concept into a **dynamic 60fps keyword-synced 2.5D parallax animated video** — changing to a fresh Nano Banana 3 visual on every key phrase (every 1.5–2.5s in `dynamic`/`hyper` mode) with seamless continuous voiceover, 10 kinetic cameras, 9 whip/zoom/light-leak transitions, animated subtitles, royalty-free BGM with auto-ducking, and a built-in **Studio Web UI**.
+Turn a short story, dialogue, or concept into a **dynamic 60fps keyword-synced 2.5D parallax animated video** — switching to a fresh Nano Banana 3 visual on every key phrase (every 1.5–2.5s), giving **every single shot** real 3D parallax (4 RGBA layers on Hero shots + local `Depth-Anything-V2-Small` ONNX depth maps on rapid shots), cinema transition SFX, unified Color Grading, multi-speaker voices, animated subtitles, opening Hook Title Card, and a built-in **Studio Web UI**.
 
 ## Workflow
 
 *(Below, `<SKILL_DIR>` is the directory containing this `SKILL.md`.)*
 
 ### Step 1 — Quick Interactive Interview (2–4 Questions)
-Before generating assets, quickly clarify any options the user did not specify:
-1. **Visual style & format:** e.g. Anime twilight / Cyberpunk / Dark fantasy; `9:16` (Shorts/Reels, default), `16:9`, or `1:1`.
-2. **Pacing:** `dynamic` *(default — new shot every ~2.3s synced to keywords)*, `hyper` *(~1.5s rapid cuts)*, or `chill` *(~4.8s cinematic scenes)*.
-3. **Voiceover (`tts`):** `edge-tts` (default free, zero keys, `WordBoundary` timestamps), `kittentts` / `kokoro` / `qwen3-tts` (offline), `gemini-tts` (`GEMINI_API_KEY`), `elevenlabs` (`ELEVENLABS_API_KEY`), or `none`.
-4. **Subtitle style (`subtitles.style`) & BGM (`bgm.mood`):** `karaoke_pop` (default), `anime_cinema`, `minimal_glass`, `neon_glow`, `bold_impact`, `typewriter_box`; CC0 BGM (`anime_twilight`, `lofi_chill`, `cinematic_epic`, `cyber_synth`, `dark_mystery`, `upbeat_bright`, custom file/URL, `gemini-lyria`, or off).
+Clarify any options the user did not specify:
+1. **Visual style & format:** e.g. Anime twilight / Cyberpunk / Dark fantasy; `9:16` (Shorts/Reels, default), `16:9`, or `1:1`; optional **Hook Title Card** (`hook.title`).
+2. **Pacing:** `dynamic` *(default — ~2.3s/shot)*, `hyper` *(~1.5s/shot)*, or `chill` *(~4.8s/scene)*.
+3. **Voiceover (`tts`):** `edge-tts` (default free, supports `Role: text` multi-speaker lines), `kittentts` / `kokoro` / `qwen3-tts` (offline), `gemini-tts` (`GEMINI_API_KEY`), `elevenlabs` (`ELEVENLABS_API_KEY`), or `none`.
+4. **Subtitles, Color Grade & Audio:** `karaoke_pop` / `anime_cinema` / `minimal_glass` / `neon_glow` / `bold_impact` / `typewriter_box`; `color_grade` (`anime_twilight`, `teal_orange`, `warm_cinema`, `cyber_neon`, `vintage_film`, `bw_noir`); CC0 `bgm.mood` + transition `sfx.enabled`.
 
 ### Step 2 — Initialize Project & Keyword-Beat Storyboard
 Run [init_project.py](./scripts/init_project.py):
@@ -32,7 +33,7 @@ Run [init_project.py](./scripts/init_project.py):
 ```bash
 python3 "<SKILL_DIR>/scripts/init_project.py" \
   --title "<Title>" \
-  --story "<Full continuous story text>" \
+  --story "<Full continuous story or Role: line dialogue>" \
   --language "ru" \
   --aspect-ratio "9:16" \
   --pacing "dynamic" \
@@ -43,45 +44,52 @@ python3 "<SKILL_DIR>/scripts/init_project.py" \
   --base-dir "./nvb-projects"
 ```
 
-Author **3 to 8 distinct shots** in `<project_dir>/project.json`, each with a `trigger_word` (the spoken keyword where that shot lands), distinct `image_prompt` framing (wide → close-up → low-angle → detail → silhouette → horizon), varied `camera_preset`, `fx`, and `transition`. Consult [storyboard-and-layers.md](./references/storyboard-and-layers.md) for the Hybrid Depth Budget, 10 kinetic cameras, and 9 transitions. Save human-readable prompts in `<project_dir>/prompts.md`.
+Author **3 to 8 distinct shots** in `<project_dir>/project.json`, each with `trigger_word`, distinct `image_prompt` framing, `camera_preset`, `fx`, and `transition`. Configure `speakers` and `hook` when using multi-speaker dialogue or an opening title card. Save prompts in `<project_dir>/prompts.md`.
 
-### Step 3 — Audio-First Continuous Voiceover & Keyword Alignment
-Synthesize the full story in one seamless natural vocal pass BEFORE rendering video so every visual cut snaps `0.12s` ahead of its `trigger_word`:
+### Step 3 — Audio-First Continuous / Multi-Speaker Voiceover & Keyword Sync
+Synthesize voiceover BEFORE rendering video so cuts snap `0.12s` ahead of each shot's `trigger_word`:
 
 ```bash
 python3 "<SKILL_DIR>/scripts/tts_engine.py" --project "<project_dir>"
 ```
 
-See [tts-providers.md](./references/tts-providers.md) for voice IDs, `.env.local` key loading, and `--align-only` / `--check` commands.
+### Step 4 — Rate-Limited Nano Banana 3 Generation & Character Style Lock (Max 3 Concurrent)
+1. **Character & Style Lock:** Generate the hero/opening visual first and save a clean reference copy to `assets/character_ref.png` (and style anchor prompt). Pass `assets/character_ref.png` as reference to **every** subsequent shot featuring the character so hair, outfit, and art style remain locked across angles.
+2. Generate each shot's unique full-bleed base artwork via `invoke_subagent` (`TypeName: "image-generator"`) in batches of **max 3 concurrent calls**. Save into `scenes/scene_XX/layers/L1.png`.
+3. **Hybrid Depth Budget:**
+   - **Hero shots** (opening hook / climax): decompose into **3–4 native RGBA layers** (`L1` opaque plate + `L2..L4` true RGBA PNGs; NEVER mention green screen or solid-color fallback; enforce pixel-lock coordinates).
+   - **Rapid keyword inserts**: keep as 1-layer `L1.png` and generate local 2.5D depth maps in Step 5 — zero extra Nano Banana 3 quota spent!
+   - **Fail-fast:** On `HTTP 429` or `HTTP 503`, stop remaining batches immediately and report `<project_dir>/prompts.md`.
 
-### Step 4 — Rate-Limited Nano Banana 3 Generation & Hybrid Depth Splitting (Max 3 Concurrent)
-1. Generate each shot's unique full-bleed base artwork via `invoke_subagent` (`TypeName: "image-generator"`) in batches of **at most 3 concurrent calls** (waiting for each batch to finish before starting the next). Save into `scenes/scene_XX/layers/L1.png` (or `original_clean.png`).
-2. **Hybrid Depth Budget:**
-   - **Hero shots** (opening hook, climax, finale): decompose into **3–4 pixel-locked layers** (`L1` opaque inpainted plate + `L2..LN` true 4-channel RGBA PNGs) in batches of max 3 concurrent calls.
-   - **Rapid 1.5–2.3s keyword insert shots**: keep 1–2 layers (`L1.png` or `L1 + L2`) driven by kinetic cameras (`punch_dolly_in`, `whip_pan_right`, `crane_up`), 3D particle FX, and whip/zoom/light-leak transitions — maximizing shot variety without stalling on quota.
-3. **CRITICAL:** NEVER request green screen (`#00FF00`) or solid fallback colors; request `100% true transparent alpha background` and pixel-lock framing. Fail-fast on `HTTP 429` / `HTTP 503`.
-
-### Step 5 — Layer Verification & Royalty-Free BGM
-1. Verify all scenes and inspect `<project_dir>/qa/qa_layers_overview.png`:
+### Step 5 — Local 2.5D Depth Maps, Layer QA, CC0 BGM & Transition SFX
+1. Compute local CPU `Depth-Anything-V2-Small` ONNX depth maps for 1-layer shots and inspect `<project_dir>/qa/qa_depth_maps.png`:
+   ```bash
+   python3 "<SKILL_DIR>/scripts/depth_engine.py" --project "<project_dir>"
+   ```
+2. Verify all scene layers and inspect `<project_dir>/qa/qa_layers_overview.png`:
    ```bash
    python3 "<SKILL_DIR>/scripts/verify_project.py" --project "<project_dir>"
    ```
-2. Generate or prepare `<project_dir>/audio/bgm.wav` ([subtitles-and-bgm.md](./references/subtitles-and-bgm.md)):
+3. Generate CC0 BGM and transition-aligned CC0 SFX (`whoosh`, `zoom_punch_hit`, `light_leak_shimmer`, `hook_intro_chime`):
    ```bash
    python3 "<SKILL_DIR>/scripts/bgm_engine.py" --project "<project_dir>"
+   python3 "<SKILL_DIR>/scripts/sfx_engine.py" --project "<project_dir>"
    ```
 
-### Step 6 — Render 60fps Video + Subtitles + Mixed Audio
-Run [render_video.py](./scripts/render_video.py):
+### Step 6 — Fast Draft Check & Multi-Core 60fps Render
+1. Optional fast preview (`540p`, `30 fps`, seconds) to verify pacing, cuts, hook title, and audio mix:
+   ```bash
+   python3 "<SKILL_DIR>/scripts/render_video.py" --project "<project_dir>" --quality draft
+   ```
+2. Final multi-core `60fps` MP4 with Color Grading, Film Grain, Hook Title, Subtitles (`.srt`/`.ass`), and 3-bus audio mix:
+   ```bash
+   python3 "<SKILL_DIR>/scripts/render_video.py" --project "<project_dir>" --quality final
+   ```
 
-```bash
-python3 "<SKILL_DIR>/scripts/render_video.py" --project "<project_dir>"
-```
-
-Visually inspect `<project_dir>/qa/qa_video_keyframes.png` (shows 1 frame per distinct shot) and deliver links to `output/final_video_60fps.mp4`, `output/subtitles.srt`, `output/subtitles.ass`, `qa/qa_layers_overview.png`, `qa/qa_video_keyframes.png`, and `prompts.md`.
+Visually inspect `<project_dir>/qa/qa_video_keyframes.png` and deliver links to `output/final_video_60fps.mp4`, `output/subtitles.srt`, `output/subtitles.ass`, `qa/qa_depth_maps.png`, `qa/qa_video_keyframes.png`, and `prompts.md`.
 
 ### Step 7 — Interactive Studio Web UI
-Launch the zero-dependency Studio Web UI (`http://127.0.0.1:8765`) to preview 2.5D parallax, switch pacing/subtitle presets live, sync cuts to keywords, tweak voices/API keys/BGM ducking, and re-render with one click:
+Launch the zero-dependency Studio Web UI (`http://127.0.0.1:8765`):
 
 ```bash
 python3 "<SKILL_DIR>/scripts/studio_ui.py" --project "<project_dir>" --port 8765

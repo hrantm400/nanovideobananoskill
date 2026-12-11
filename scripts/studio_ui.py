@@ -18,7 +18,9 @@ from urllib.parse import unquote, urlparse
 from bgm_engine import MOOD_SPECS, prepare_bgm
 from common import (
     CAMERA_PRESETS,
+    COLOR_GRADES,
     FX_PRESETS,
+    HOOK_STYLES,
     PACING_PRESETS,
     TRANSITION_PRESETS,
     load_project,
@@ -26,7 +28,9 @@ from common import (
     save_project,
     save_secrets,
 )
+from depth_engine import generate_project_depth_maps
 from render_video import render_project
+from sfx_engine import build_sfx_track
 from subtitle_engine import SUBTITLE_STYLES, render_preview_png
 from tts_engine import align_scenes_to_keywords, check_providers, synthesize_continuous_story, synthesize_scene
 
@@ -130,6 +134,8 @@ def make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                             "transition_presets": TRANSITION_PRESETS,
                             "pacing_presets": list(PACING_PRESETS.keys()),
                             "narration_modes": ["continuous", "per_scene"],
+                            "color_grades": COLOR_GRADES,
+                            "hook_styles": HOOK_STYLES,
                         }
                     )
                 elif path == "/api/render/status":
@@ -198,7 +204,16 @@ def make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     pdir, proj = load_project(state.project_dir)
                     res = prepare_bgm(pdir, proj)
                     self._send_json(res)
+                elif path == "/api/sfx/generate":
+                    pdir, proj = load_project(state.project_dir)
+                    res = build_sfx_track(pdir, proj)
+                    self._send_json(res)
+                elif path == "/api/depth/generate":
+                    pdir, proj = load_project(state.project_dir)
+                    res = generate_project_depth_maps(pdir, proj, scene_id=body.get("scene"), force=bool(body.get("force", False)))
+                    self._send_json(res)
                 elif path == "/api/render/start":
+                    quality = "draft" if body.get("quality") == "draft" else "final"
                     with state.render_lock:
                         if state.render_thread and state.render_thread.is_alive():
                             self._send_json({"ok": True, "already_running": True})
@@ -206,7 +221,7 @@ def make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
                         def _worker() -> None:
                             try:
-                                render_project(state.project_dir)
+                                render_project(state.project_dir, quality=quality)
                             except Exception as exc:
                                 st_path = state.project_dir / "output" / "render_status.json"
                                 st_path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,7 +229,7 @@ def make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
                         state.render_thread = threading.Thread(target=_worker, daemon=True)
                         state.render_thread.start()
-                    self._send_json({"ok": True})
+                    self._send_json({"ok": True, "quality": quality})
                 else:
                     self.send_error(HTTPStatus.NOT_FOUND)
             except Exception as exc:

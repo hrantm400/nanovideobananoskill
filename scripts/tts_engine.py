@@ -541,8 +541,55 @@ def align_scenes_to_keywords(
     return summary
 
 
+def parse_dialogue_segments(story: str) -> list[dict[str, str]]:
+    """Detect `Speaker: text` lines for multi-speaker synthesis; returns 1 item if single-narrator."""
+    lines = [ln.strip() for ln in story.splitlines() if ln.strip()]
+    parsed: list[dict[str, str]] = []
+    speaker_pat = re.compile(r"^([A-Za-zА-Яа-яЁё0-9_\- ]{2,24})\s*:\s+(.+)$")
+    for ln in lines:
+        m = speaker_pat.match(ln)
+        if m:
+            parsed.append({"speaker": m.group(1).strip(), "text": m.group(2).strip()})
+    if parsed and len(parsed) == len(lines):
+        return parsed
+    return [{"speaker": "", "text": story.strip()}]
+
+
+def _concat_wavs_with_gaps(turn_wavs: list[Path], gap_sec: float, out_wav: Path) -> list[float]:
+    """Concatenate 48kHz stereo WAVs with clean conversational gaps; returns start offset per turn."""
+    import numpy as np
+
+    sr = 48000
+    gap_samples = max(0, int(round(gap_sec * sr)))
+    chunks: list[np.ndarray] = []
+    offsets: list[float] = []
+    cursor = 0
+    for idx, p in enumerate(turn_wavs):
+        offsets.append(cursor / sr)
+        with wave.open(str(p), "rb") as wf:
+            raw = wf.readframes(wf.getnframes())
+            ch = wf.getnchannels()
+            pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32767.0
+            st = np.stack([pcm, pcm], axis=1) if ch == 1 else pcm.reshape(-1, ch)[:, :2]
+        chunks.append(st)
+        cursor += st.shape[0]
+        if idx < len(turn_wavs) - 1 and gap_samples > 0:
+            chunks.append(np.zeros((gap_samples, 2), dtype=np.float32))
+            cursor += gap_samples
+
+    merged = np.concatenate(chunks, axis=0) if chunks else np.zeros((sr, 2), dtype=np.float32)
+    pcm_out = (np.clip(merged, -1.0, 1.0) * 32767.0).astype(np.int16)
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm_out.tobytes())
+    return offsets
+
+
 def synthesize_continuous_story(project_dir: Path, project: dict[str, Any]) -> dict[str, Any]:
-    """Synthesize full story in one seamless pass and align all scene cuts to keywords."""
+    """Synthesize full story (single narrator or multi-speaker) and align scene cuts to keywords."""
     scenes = project.get("scenes", [])
     story = (project.get("story") or "").strip()
     if not story:
@@ -563,7 +610,8 @@ def synthesize_continuous_story(project_dir: Path, project: dict[str, Any]) -> d
 
     if not story or provider == "none":
         est_dur = sum(max(1.5, float(sc.get("duration", 2.4))) for sc in scenes)
-        words = estimate_word_timings(story, max(1.0, est_dur - pad_before - pad_after))
+        plain = " ".join(seg["text"] for seg in parse_dialogue_segments(story))
+        words = estimate_word_timings(plain, max(1.0, est_dur - pad_before - pad_after))
         out_words.write_text(json.dumps(words, ensure_ascii=False, indent=2), encoding="utf-8")
         project["audio_full_file"] = ""
         project["audio_full_duration"] = 0.0
@@ -571,7 +619,62 @@ def synthesize_continuous_story(project_dir: Path, project: dict[str, Any]) -> d
         aligned = align_scenes_to_keywords(project, words, max(1.0, est_dur - pad_before - pad_after), pad_before, pad_after)
         return {"mode": "continuous", "provider": provider, "silent": True, "words": len(words), "scenes": aligned}
 
-    words = _synthesize_text(project_dir, project, story, out_wav)
+    segments = parse_dialogue_segments(story)
+    speakers_cfg = project.get("speakers", {})
+
+    if len(segments) == 1 and not segments[0]["speaker"]:
+        words = _synthesize_text(project_dir, project, segments[0]["text"], out_wav)
+    else:
+        turn_wavs: list[Path] = []
+        turn_words: list[list[dict[str, Any]]] = []
+        default_palette = ["#FFD54F", "#FF7EB6", "#38BDF8", "#34D399"]
+        for idx, seg in enumerate(segments):
+            sp_name = seg["speaker"] or f"Speaker {idx + 1}"
+            sp_meta = speakers_cfg.get(sp_name, {})
+            sp_prov = sp_meta.get("provider", "")
+            sp_voice = sp_meta.get("voice", "")
+            sp_rate = sp_meta.get("rate", tts_cfg.get("rate", "+0%"))
+            sp_pitch = sp_meta.get("pitch", tts_cfg.get("pitch", "+0Hz"))
+            sp_accent = sp_meta.get("accent_color") or default_palette[idx % len(default_palette)]
+
+            turn_path = audio_dir / f"_turn_{idx + 1:02d}.wav"
+            old_rate, old_pitch = tts_cfg.get("rate"), tts_cfg.get("pitch")
+            tts_cfg["rate"], tts_cfg["pitch"] = sp_rate, sp_pitch
+            try:
+                w_list = _synthesize_text(
+                    project_dir,
+                    project,
+                    seg["text"],
+                    turn_path,
+                    provider_override=sp_prov,
+                    voice_override=sp_voice,
+                    instruct_override=sp_meta.get("instruct", ""),
+                )
+            finally:
+                tts_cfg["rate"], tts_cfg["pitch"] = old_rate, old_pitch
+
+            for w in w_list:
+                w["speaker"] = sp_name
+                w["accent_color"] = sp_accent
+            turn_wavs.append(turn_path)
+            turn_words.append(w_list)
+
+        offsets = _concat_wavs_with_gaps(turn_wavs, gap_sec=0.22, out_wav=out_wav)
+        words = []
+        for off, w_list in zip(offsets, turn_words):
+            for w in w_list:
+                words.append(
+                    {
+                        "word": w["word"],
+                        "start": round(float(w["start"]) + off, 4),
+                        "end": round(float(w["end"]) + off, 4),
+                        "speaker": w.get("speaker", ""),
+                        "accent_color": w.get("accent_color", ""),
+                    }
+                )
+        for p in turn_wavs:
+            p.unlink(missing_ok=True)
+
     audio_dur = round(probe_media_duration(out_wav), 4)
     out_words.write_text(json.dumps(words, ensure_ascii=False, indent=2), encoding="utf-8")
     project["audio_full_file"] = wav_rel
@@ -580,6 +683,8 @@ def synthesize_continuous_story(project_dir: Path, project: dict[str, Any]) -> d
     aligned = align_scenes_to_keywords(project, words, audio_dur, pad_before=pad_before, pad_after=pad_after)
     return {
         "mode": "continuous",
+        "multi_speaker": len(segments) > 1 or bool(segments[0]["speaker"]),
+        "speakers": [s["speaker"] for s in segments if s["speaker"]],
         "provider": provider,
         "audio_file": wav_rel,
         "audio_duration": audio_dur,

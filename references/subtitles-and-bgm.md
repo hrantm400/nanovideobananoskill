@@ -34,5 +34,15 @@ Key `subtitles` fields in `project.json`:
 - **Direct URL:** set `bgm.source = "url"` and `bgm.url = "https://..."`.
 - **Gemini Lyria:** set `bgm.source = "gemini-lyria"` with `GEMINI_API_KEY` and `gemini-api` CLI installed.
 
-### Auto-Ducking
-When voiceover is active, `render_video.py` lowers BGM to `bgm.duck_db` (default `-14 dB`) around speech using FFmpeg `sidechaincompress` + `loudnorm`, keeping narration crystal clear.
+### Auto-Ducking & Transition SFX (`scripts/sfx_engine.py`)
+`sfx_engine.py` generates CC0 transitional Foley aligned directly to each shot's cut timestamp (`audio/sfx_track.wav`):
+- `whip_left` / `whip_right` / `whip_up` → directional stereo `whoosh` sweep
+- `zoom_punch` / `zoom_fade` → airy riser + warm cinema sub-bass hit
+- `light_leak` → ethereal Maj9 bell shimmer
+- `hook` intro → subtle opening chime
+
+`render_video.py` mixes narration + sidechain-ducked BGM (`sidechaincompress`) + transition SFX (`sfx.volume`) and normalizes to `-16 LUFS` (`48000 Hz`).
+
+## 3. Opening Hook Title Card (`hook`) & Color Grading (`color_grade.py`)
+- **`hook`:** `{"enabled": true, "title": "...", "subtitle": "...", "duration": 1.9, "style": "cinema_glow" | "glass_badge" | "bold_reel"}` — renders in the upper safe zone with ease-out slide + fade.
+- **`video.color_grade`:** `none`, `anime_twilight`, `teal_orange`, `warm_cinema`, `cyber_neon`, `vintage_film`, `bw_noir` (`grade_strength` 0..1, `film_grain` 0..0.05).
