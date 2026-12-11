@@ -86,28 +86,39 @@ def hex_to_rgb(color: str, fallback: tuple[int, int, int] = (255, 213, 79)) -> t
 
 
 def build_global_cues(project_dir: Path, project: dict[str, Any]) -> list[dict[str, Any]]:
-    """Collect per-scene word timestamps into global timeline cues."""
+    """Collect continuous or per-scene word timestamps into global timeline cues."""
     sub_cfg = project.get("subtitles", {})
     max_words = max(1, int(sub_cfg.get("max_words_per_line", 4)))
-    timeline, _ = compute_scene_timeline(project)
+    timeline, total_dur = compute_scene_timeline(project)
     scenes = project.get("scenes", [])
 
     all_words: list[dict[str, Any]] = []
-    for tinfo, sc in zip(timeline, scenes):
-        words_rel = sc.get("words_file")
-        if not words_rel:
-            continue
-        wpath = project_dir / words_rel
-        if not wpath.is_file():
-            continue
-        raw_words = json.loads(wpath.read_text(encoding="utf-8"))
-        offset = float(tinfo["start"]) + (float(sc.get("pad_before", 0.35)) if sc.get("audio_file") else 0.25)
-        max_end = float(tinfo["end"]) - 0.08
+    full_words_rel = project.get("words_full_file")
+    if project.get("narration_mode") == "continuous" and full_words_rel and (project_dir / full_words_rel).is_file():
+        raw_words = json.loads((project_dir / full_words_rel).read_text(encoding="utf-8"))
+        offset = float(project.get("pad_before", 0.25))
+        max_end = max(0.5, total_dur - 0.08)
         for item in raw_words:
             st = min(max_end - 0.05, offset + float(item["start"]))
             en = min(max_end, offset + float(item["end"]))
             if en > st and str(item.get("word", "")).strip():
                 all_words.append({"word": str(item["word"]).strip(), "start": round(st, 4), "end": round(en, 4)})
+    else:
+        for tinfo, sc in zip(timeline, scenes):
+            words_rel = sc.get("words_file")
+            if not words_rel:
+                continue
+            wpath = project_dir / words_rel
+            if not wpath.is_file():
+                continue
+            raw_words = json.loads(wpath.read_text(encoding="utf-8"))
+            offset = float(tinfo["start"]) + (float(sc.get("pad_before", 0.35)) if sc.get("audio_file") else 0.25)
+            max_end = float(tinfo["end"]) - 0.08
+            for item in raw_words:
+                st = min(max_end - 0.05, offset + float(item["start"]))
+                en = min(max_end, offset + float(item["end"]))
+                if en > st and str(item.get("word", "")).strip():
+                    all_words.append({"word": str(item["word"]).strip(), "start": round(st, 4), "end": round(en, 4)})
 
     cues: list[dict[str, Any]] = []
     buf: list[dict[str, Any]] = []

@@ -1,27 +1,36 @@
-# Storyboard, Camera & Nano Banana 3 Layer Guide
+# Storyboard, Pacing, Camera & Hybrid Layer Guide
 
-## 1. Multi-Scene Storyboard Structure (`project.json`)
-Keep stories punchy: **2–6 scenes** (typically 4–10 seconds each). Every scene needs:
-- `narration`: natural spoken sentence(s) sized to ~8–20 words per scene.
-- `image_prompt`: clear visual brief specifying full-bleed framing (`NO borders, NO watermarks, NO text`) and 3–4 separated depth planes.
-- `camera_preset`: one of:
-  - `cinematic_sweep` — graceful lateral + slight forward parallax arc (default)
-  - `dolly_in` — steady dramatic push-in toward the hero
-  - `dolly_out` — slow pull-back reveal
-  - `orbit_left` / `orbit_right` — smooth lateral orbital parallax
-  - `gentle_float` — subtle ambient breathing drift
-- `depth_intensity`: `low` (`base_zoom: 1.10`), `medium` (`1.15`, default), or `high` (`1.22`).
-- `fx`: `{"type": "fairy_motes" | "petals" | "embers" | "stars" | "rain" | "none", "count": 32, "seed": 42}`.
-- `transition`: `"crossfade"` (0.6s default), `"dip_black"`, `"zoom_fade"`, or `"cut"`.
+## 1. Dynamic Keyword Shot-Switching & Hybrid Depth Budget
+To prevent static boredom, switch to a **genuinely new visual shot every 1.5–2.5 seconds** on key narrative words (`trigger_word`):
+- **Pacing presets (`pacing`):**
+  - `dynamic` *(default)*: ~2.3s per shot, `0.38s` kinetic transitions, `1.15×` camera energy.
+  - `hyper`: ~1.5s per shot, `0.26s` transitions, `1.45×` camera energy (ideal for fast hooks/Shorts).
+  - `chill`: ~4.8s per scene, `0.65s` transitions, `0.75×` gentle drift.
+- **Narration modes (`narration_mode`):**
+  - `continuous` *(default)*: synthesizes the whole `story` in one natural vocal pass (`audio/narration_full.wav`) and snaps shot cuts `0.12s` ahead of each scene's `trigger_word`.
+  - `per_scene`: synthesizes each scene's `narration` independently.
+- **Hybrid Depth Budget:**
+  - **Hero shots** (opening hook, emotional climax, final reveal): 3–4 native RGBA Nano Banana 3 layers (`L1` opaque plate + `L2..L4` RGBA cutouts).
+  - **Rapid keyword inserts** (1.5–2.3s): 1–2 layers (`L1.png`, optional `scale_breathe` / `drift_x` / `drift_y`) animated via kinetic camera motion, particles, and whip/zoom transitions.
+- **Shot variety rule:** Never reuse the same composition back-to-back. Alternate camera angles: wide establishing → close-up eyes/face → low-angle sky/branches → silhouette/backlit prop → horizon reveal.
 
-## 2. Nano Banana 3 (`image-generator`) Native RGBA Rules
-- **Batch cap:** Never launch more than **3 concurrent** `image-generator` subagents. Wait for all 3 to complete before starting the next batch.
-- **Layer count per scene:** Usually **3–4 layers**:
-  - `L1` (`z: 2400`, `blur_sigma: 1.0`, opaque): Far sky/horizon/city/room with all mid/foreground objects removed and seamlessly inpainted.
-  - `L2` (`z: 1450`, native RGBA): Midground architecture, landscape ridge, or secondary props.
-  - `L3` (`z: 920`, native RGBA): Hero character / focal object with subtle `bob_y` / `rot_deg` micro-motion.
-  - `L4` (`z: 620`, native RGBA): Extreme foreground framing (branches, grass, sparks, railings) naturally occluding lower edges so feet never slide.
-- **No green screen:** Never mention `#00FF00` or solid background fallbacks. Use:
+## 2. 10 Kinetic Camera Presets (`camera_preset`)
+- `punch_dolly_in` / `punch_dolly_out` — ease-out cubic push-in or pull-back reveal
+- `whip_pan_left` / `whip_pan_right` — smooth lateral pan sweep with yaw rotation
+- `crane_up` / `crane_down` — vertical crane rise or drop with pitch tilt
+- `orbit_left` / `orbit_right` — orbital arc around the subject
+- `cinematic_sweep` — classic figure-8 parallax sweep
+- `handheld_alive` — organic multi-harmonic breathing camera drift
+
+## 3. 9 Smooth Transitions (`transition`)
+- `zoom_punch` — fast outgoing zoom-in dissolving into ease-out incoming landing
+- `whip_left` / `whip_right` / `whip_up` — directional motion-blurred whip slide
+- `light_leak` — warm golden-coral optical bloom transition
+- `zoom_fade`, `crossfade`, `dip_black`, `cut`
+
+## 4. Nano Banana 3 (`image-generator`) Native RGBA Rules
+- **Batch cap:** Max **3 concurrent** `image-generator` calls per batch.
+- **No green screen:** Never mention `#00FF00` or solid background fallbacks. Request:
   `Output a PNG with a 100% true transparent alpha background (no solid color fill, no white background, no black background, no checkerboard pattern).`
-- **Pixel-lock:** Every layer prompt must include:
+- **Pixel-lock:** Always include:
   `Preserve the exact original framing, perspective, lighting, brushwork, and exact pixel coordinates—do not crop, zoom, pan, add borders, or shift any element.`

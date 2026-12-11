@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-scene 60fps 2.5D parallax MP4 renderer with subtitles and BGM ducking."""
+"""Multi-scene 60fps kinetic 2.5D parallax MP4 renderer with transitions, subtitles, and BGM ducking."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from bgm_engine import SAMPLE_RATE, prepare_bgm
-from common import DEPTH_TIERS, compute_scene_timeline, load_project
+from common import DEPTH_TIERS, PACING_PRESETS, compute_scene_timeline, load_project
 from subtitle_engine import SubtitleCompositor, build_global_cues, export_ass, export_srt
 
 
@@ -40,6 +40,7 @@ def compute_plane_homography(
     extra_offset: tuple[float, float] = (0.0, 0.0),
     extra_rot_deg: float = 0.0,
     rot_pivot: tuple[float, float] | None = None,
+    extra_scale: float = 1.0,
 ) -> np.ndarray:
     cx, cy = w * 0.5, h * 0.5
     px, py = rot_pivot if rot_pivot is not None else (cx, cy)
@@ -52,7 +53,7 @@ def compute_plane_homography(
     s = z_plane / f
     world_pts = []
     for u, v in src_pts:
-        du, dv = u - px, v - py
+        du, dv = (u - px) * extra_scale, (v - py) * extra_scale
         ru = px + (du * ca - dv * sa) + ox
         rv = py + (du * sa + dv * ca) + oy
         world_pts.append([(ru - cx) * s, (rv - cy) * s, z_plane])
@@ -66,44 +67,90 @@ def compute_plane_homography(
     return cv2.getPerspectiveTransform(src_pts, np.array(dst_pts, dtype=np.float32))
 
 
-def camera_at_preset(preset: str, tier: dict[str, float], t_norm: float) -> tuple[tuple[float, float, float], float, float]:
-    theta = 2.0 * math.pi * t_norm
-    ax, ay, dz = tier["amp_x"], tier["amp_y"], tier["dolly_z"]
-    yaw_d, pitch_d = tier["yaw_deg"], tier["pitch_deg"]
+def _ease_out_cubic(x: float) -> float:
+    x = max(0.0, min(1.0, x))
+    return 1.0 - (1.0 - x) ** 3
 
-    if preset == "dolly_in":
-        ease = 0.5 - 0.5 * math.cos(math.pi * t_norm)
+
+def _ease_in_out_sine(x: float) -> float:
+    x = max(0.0, min(1.0, x))
+    return 0.5 - 0.5 * math.cos(math.pi * x)
+
+
+def camera_at_preset(
+    preset: str,
+    tier: dict[str, float],
+    t_norm: float,
+    motion_mult: float = 1.0,
+) -> tuple[tuple[float, float, float], float, float]:
+    theta = 2.0 * math.pi * t_norm
+    ax = tier["amp_x"] * motion_mult
+    ay = tier["amp_y"] * motion_mult
+    dz = tier["dolly_z"] * motion_mult
+    yaw_d = tier["yaw_deg"] * motion_mult
+    pitch_d = tier["pitch_deg"] * motion_mult
+
+    if preset in ("punch_dolly_in", "dolly_in"):
+        ramp = _ease_out_cubic(t_norm)
         cx = ax * 0.45 * math.sin(math.pi * t_norm)
-        cy = ay * 0.4 * math.sin(theta)
-        cz = dz * 1.45 * ease
-        yaw = yaw_d * 0.5 * math.sin(math.pi * t_norm)
-        pitch = pitch_d * 0.4 * math.sin(theta)
-    elif preset == "dolly_out":
-        ease = 0.5 + 0.5 * math.cos(math.pi * t_norm)
-        cx = ax * 0.4 * math.sin(math.pi * t_norm)
-        cy = ay * 0.4 * math.sin(theta)
-        cz = dz * 1.4 * ease
-        yaw = -yaw_d * 0.45 * math.sin(math.pi * t_norm)
-        pitch = pitch_d * 0.4 * math.sin(theta)
+        cy = ay * 0.35 * math.sin(theta)
+        cz = dz * 1.65 * ramp
+        yaw = yaw_d * 0.55 * math.sin(math.pi * t_norm)
+        pitch = pitch_d * 0.45 * math.sin(theta)
+    elif preset in ("punch_dolly_out", "dolly_out"):
+        ramp = 1.0 - _ease_out_cubic(t_norm)
+        cx = -ax * 0.4 * math.sin(math.pi * t_norm)
+        cy = ay * 0.35 * math.sin(theta)
+        cz = dz * 1.60 * ramp
+        yaw = -yaw_d * 0.5 * math.sin(math.pi * t_norm)
+        pitch = -pitch_d * 0.4 * math.sin(theta)
+    elif preset == "whip_pan_left":
+        ramp = _ease_in_out_sine(t_norm)
+        cx = ax * (0.85 - 1.7 * ramp)
+        cy = ay * 0.45 * math.sin(theta)
+        cz = dz * 0.65 * math.sin(math.pi * t_norm)
+        yaw = abs(yaw_d) * (ramp - 0.5) * 1.8
+        pitch = pitch_d * 0.5 * math.sin(theta)
+    elif preset == "whip_pan_right":
+        ramp = _ease_in_out_sine(t_norm)
+        cx = ax * (-0.85 + 1.7 * ramp)
+        cy = ay * 0.45 * math.sin(theta)
+        cz = dz * 0.65 * math.sin(math.pi * t_norm)
+        yaw = -abs(yaw_d) * (ramp - 0.5) * 1.8
+        pitch = pitch_d * 0.5 * math.sin(theta)
+    elif preset == "crane_up":
+        ramp = _ease_in_out_sine(t_norm)
+        cx = ax * 0.35 * math.sin(theta)
+        cy = ay * (0.9 - 1.8 * ramp)
+        cz = dz * 0.8 * ramp
+        yaw = yaw_d * 0.4 * math.sin(theta)
+        pitch = abs(pitch_d) * (ramp - 0.3) * 1.6
+    elif preset == "crane_down":
+        ramp = _ease_in_out_sine(t_norm)
+        cx = ax * 0.35 * math.sin(theta)
+        cy = ay * (-0.9 + 1.8 * ramp)
+        cz = dz * 0.8 * (1.0 - ramp * 0.4)
+        yaw = yaw_d * 0.4 * math.sin(theta)
+        pitch = -abs(pitch_d) * (ramp - 0.3) * 1.6
     elif preset == "orbit_left":
-        cx = -ax * math.sin(math.pi * t_norm)
+        cx = -ax * 1.05 * math.sin(math.pi * t_norm)
         cy = ay * 0.5 * math.sin(theta)
-        cz = dz * 0.4 * (1.0 - math.cos(theta))
-        yaw = abs(yaw_d) * math.sin(math.pi * t_norm)
+        cz = dz * 0.55 * (1.0 - math.cos(theta))
+        yaw = abs(yaw_d) * 1.2 * math.sin(math.pi * t_norm)
         pitch = pitch_d * 0.5 * math.sin(theta)
     elif preset == "orbit_right":
-        cx = ax * math.sin(math.pi * t_norm)
+        cx = ax * 1.05 * math.sin(math.pi * t_norm)
         cy = ay * 0.5 * math.sin(theta)
-        cz = dz * 0.4 * (1.0 - math.cos(theta))
-        yaw = -abs(yaw_d) * math.sin(math.pi * t_norm)
+        cz = dz * 0.55 * (1.0 - math.cos(theta))
+        yaw = -abs(yaw_d) * 1.2 * math.sin(math.pi * t_norm)
         pitch = pitch_d * 0.5 * math.sin(theta)
-    elif preset == "gentle_float":
-        cx = ax * 0.5 * math.sin(theta)
-        cy = ay * 0.65 * math.sin(2.0 * theta)
-        cz = dz * 0.35 * (1.0 - math.cos(theta))
-        yaw = yaw_d * 0.45 * math.sin(theta)
-        pitch = pitch_d * 0.5 * math.sin(2.0 * theta)
-    else:  # cinematic_sweep
+    elif preset == "handheld_alive":
+        cx = ax * (0.55 * math.sin(theta) + 0.25 * math.sin(3.0 * theta + 0.7))
+        cy = ay * (0.65 * math.sin(2.0 * theta + 0.4) + 0.25 * math.cos(3.0 * theta))
+        cz = dz * (0.75 * _ease_out_cubic(t_norm) + 0.2 * math.sin(2.0 * theta))
+        yaw = yaw_d * (0.6 * math.sin(theta) + 0.25 * math.cos(2.0 * theta))
+        pitch = pitch_d * (0.6 * math.cos(theta) + 0.25 * math.sin(3.0 * theta))
+    else:  # cinematic_sweep / gentle_float
         cx = ax * math.sin(theta)
         cy = ay * math.sin(2.0 * theta)
         cz = dz * (1.0 - math.cos(theta))
@@ -111,6 +158,81 @@ def camera_at_preset(preset: str, tier: dict[str, float], t_norm: float) -> tupl
         pitch = pitch_d * math.sin(2.0 * theta)
 
     return (cx, cy, cz), math.radians(yaw), math.radians(pitch)
+
+
+def _directional_blur(frame: np.ndarray, ksize: int, vertical: bool = False) -> np.ndarray:
+    k = max(3, int(ksize) | 1)
+    kernel = np.zeros((k, k), dtype=np.float32)
+    if vertical:
+        kernel[:, k // 2] = 1.0 / k
+    else:
+        kernel[k // 2, :] = 1.0 / k
+    return cv2.filter2D(frame, -1, kernel, borderType=cv2.BORDER_REPLICATE)
+
+
+def _slide_frame(frame: np.ndarray, dx: int, dy: int) -> np.ndarray:
+    h, w, _ = frame.shape
+    M = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)]], dtype=np.float32)
+    return cv2.warpAffine(frame, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def blend_transition(
+    sc_a: "LoadedScene",
+    sc_b: "LoadedScene",
+    ta: float,
+    tb: float,
+    alpha: float,
+    trans: str,
+) -> np.ndarray:
+    w, h = sc_a.width, sc_a.height
+    if trans == "dip_black":
+        if alpha < 0.5:
+            return sc_a.render_at(ta) * (1.0 - alpha * 2.0)
+        return sc_b.render_at(tb) * ((alpha - 0.5) * 2.0)
+
+    if trans == "zoom_punch":
+        ea = alpha ** 2
+        eb = _ease_out_cubic(alpha)
+        fa = sc_a.render_at(ta, zoom_boost=1.0 + 0.14 * ea)
+        fb = sc_b.render_at(tb, zoom_boost=1.16 - 0.16 * eb)
+        return fa * (1.0 - eb) + fb * eb
+
+    if trans in ("whip_left", "whip_right", "whip_up"):
+        e = _ease_in_out_sine(alpha)
+        blur_k = int(3 + 22 * math.sin(math.pi * alpha))
+        fa = sc_a.render_at(ta)
+        fb = sc_b.render_at(tb)
+        if trans == "whip_left":
+            sa = _slide_frame(_directional_blur(fa, blur_k, False), int(-w * e), 0)
+            sb = _slide_frame(_directional_blur(fb, blur_k, False), int(w * (1.0 - e)), 0)
+        elif trans == "whip_right":
+            sa = _slide_frame(_directional_blur(fa, blur_k, False), int(w * e), 0)
+            sb = _slide_frame(_directional_blur(fb, blur_k, False), int(-w * (1.0 - e)), 0)
+        else:
+            sa = _slide_frame(_directional_blur(fa, blur_k, True), 0, int(-h * e))
+            sb = _slide_frame(_directional_blur(fb, blur_k, True), 0, int(h * (1.0 - e)))
+        return sa * (1.0 - e) + sb * e
+
+    if trans == "light_leak":
+        e = _ease_in_out_sine(alpha)
+        fa = sc_a.render_at(ta, zoom_boost=1.0 + 0.04 * e)
+        fb = sc_b.render_at(tb, zoom_boost=1.05 - 0.05 * e)
+        base = fa * (1.0 - e) + fb * e
+        flash = (math.sin(math.pi * alpha) ** 1.4) * 0.42
+        y = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+        x = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+        grad = np.clip(1.0 - ((x - 0.78) ** 2 + (y - 0.25) ** 2) * 1.4, 0.15, 1.0)[..., None]
+        leak_col = np.array([1.0, 0.76, 0.44], dtype=np.float32)[None, None, :]
+        return np.clip(base + leak_col * grad * flash, 0.0, 1.0)
+
+    if trans == "zoom_fade":
+        fa = sc_a.render_at(ta, zoom_boost=1.0 + 0.08 * alpha)
+        fb = sc_b.render_at(tb, zoom_boost=1.06 - 0.06 * alpha)
+        return fa * (1.0 - alpha) + fb * alpha
+
+    fa = sc_a.render_at(ta)
+    fb = sc_b.render_at(tb)
+    return fa * (1.0 - alpha) + fb * alpha
 
 
 def create_vignette(w: int, h: int, strength: float) -> np.ndarray:
@@ -225,7 +347,7 @@ def apply_fx(frame: np.ndarray, fx_type: str, particles: list[dict[str, Any]], t
 
 
 class LoadedScene:
-    def __init__(self, project_dir: Path, scene: dict[str, Any], tinfo: dict[str, Any], width: int, height: int, focal: float) -> None:
+    def __init__(self, project_dir: Path, scene: dict[str, Any], tinfo: dict[str, Any], width: int, height: int, focal: float, motion_mult: float) -> None:
         self.id = scene["id"]
         self.start = float(tinfo["start"])
         self.end = float(tinfo["end"])
@@ -235,7 +357,8 @@ class LoadedScene:
         self.width = width
         self.height = height
         self.focal = focal
-        self.camera_preset = scene.get("camera_preset", "cinematic_sweep")
+        self.motion_mult = motion_mult
+        self.camera_preset = scene.get("camera_preset", "punch_dolly_in")
         self.tier = DEPTH_TIERS.get(scene.get("depth_intensity", "medium"), DEPTH_TIERS["medium"])
         self.base_zoom = max(float(scene.get("base_zoom", self.tier["base_zoom"])), self.tier["base_zoom"])
 
@@ -249,10 +372,12 @@ class LoadedScene:
             p = Path(item["file"])
             if not p.is_absolute():
                 p = layers_dir / p
+            if not p.is_file():
+                continue
             im = Image.open(p).convert("RGBA").resize((width, height), Image.LANCZOS)
             arr = np.asarray(im, dtype=np.float32) / 255.0
             blur = float(item.get("blur_sigma", 0.0))
-            if blur > 0:
+            if blur > 0 and len(scene.get("layers", [])) > 1:
                 arr[..., :3] = cv2.GaussianBlur(arr[..., :3], (0, 0), sigmaX=blur)
             self.layers.append((item, arr))
         if not self.layers:
@@ -261,7 +386,7 @@ class LoadedScene:
     def render_at(self, local_t: float, zoom_boost: float = 1.0) -> np.ndarray:
         t_norm = max(0.0, min(1.0, local_t / max(0.01, self.duration)))
         theta = 2.0 * math.pi * t_norm
-        cam_pos, yaw, pitch = camera_at_preset(self.camera_preset, self.tier, t_norm)
+        cam_pos, yaw, pitch = camera_at_preset(self.camera_preset, self.tier, t_norm, motion_mult=self.motion_mult)
         frame: np.ndarray | None = None
 
         for li, (meta, arr) in enumerate(self.layers):
@@ -269,9 +394,12 @@ class LoadedScene:
             m = meta.get("motion", {})
             bx = float(m.get("bob_x", 0.0)) * math.cos(float(m.get("bob_x_freq", 1.0)) * theta + float(m.get("phase", 0.0)))
             by = float(m.get("bob_y", 0.0)) * math.sin(float(m.get("bob_y_freq", 2.0)) * theta + float(m.get("phase", 0.0)))
+            bx += float(m.get("drift_x", 0.0)) * (t_norm - 0.5)
+            by += float(m.get("drift_y", 0.0)) * (t_norm - 0.5)
             rdeg = float(m.get("rot_deg", 0.0)) * math.sin(float(m.get("rot_freq", 1.0)) * theta + float(m.get("phase", 0.0)))
             rp = m.get("rot_pivot", None)
             pivot = (self.width * float(rp[0]), self.height * float(rp[1])) if rp else None
+            sc_breathe = 1.0 + float(m.get("scale_breathe", 0.0)) * math.sin(math.pi * t_norm)
             a_pulse = float(m.get("alpha_pulse", 0.0))
             a_mul = (1.0 - a_pulse) + a_pulse * (0.5 + 0.5 * math.sin(float(m.get("pulse_freq", 3.0)) * theta))
 
@@ -287,6 +415,7 @@ class LoadedScene:
                 extra_offset=(bx, by),
                 extra_rot_deg=rdeg,
                 rot_pivot=pivot,
+                extra_scale=sc_breathe,
             )
             if li == 0:
                 frame = cv2.warpPerspective(arr[..., :3], Hmat, (self.width, self.height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
@@ -300,35 +429,41 @@ class LoadedScene:
 
 
 def build_narration_track(project_dir: Path, project: dict[str, Any], timeline: list[dict[str, Any]], total_dur: float) -> tuple[Path | None, bool]:
-    """Assemble all scene WAVs into one time-aligned 48kHz stereo track."""
+    """Assemble continuous or per-scene WAVs into one time-aligned 48kHz stereo track."""
     total_samples = max(SAMPLE_RATE, int(round(total_dur * SAMPLE_RATE)))
     mix = np.zeros((total_samples, 2), dtype=np.float32)
     has_speech = False
-    scenes = project.get("scenes", [])
 
-    for tinfo, sc in zip(timeline, scenes):
-        rel = sc.get("audio_file")
-        if not rel:
-            continue
-        wav_path = project_dir / rel
-        if not wav_path.is_file():
-            continue
-        with wave.open(str(wav_path), "rb") as wf:
+    def _read_wav_stereo(path: Path) -> np.ndarray:
+        with wave.open(str(path), "rb") as wf:
             frames = wf.readframes(wf.getnframes())
             ch = wf.getnchannels()
             pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32767.0
-            if ch == 1:
-                stereo = np.stack([pcm, pcm], axis=1)
-            else:
-                stereo = pcm.reshape(-1, ch)[:, :2]
-        start_s = float(tinfo["start"]) + float(sc.get("pad_before", 0.35))
-        i0 = max(0, int(round(start_s * SAMPLE_RATE)))
-        avail = total_samples - i0
-        if avail <= 0:
-            continue
-        take = min(avail, stereo.shape[0])
-        mix[i0 : i0 + take] += stereo[:take]
-        has_speech = True
+            return np.stack([pcm, pcm], axis=1) if ch == 1 else pcm.reshape(-1, ch)[:, :2]
+
+    full_rel = project.get("audio_full_file")
+    if project.get("narration_mode") == "continuous" and full_rel and (project_dir / full_rel).is_file():
+        stereo = _read_wav_stereo(project_dir / full_rel)
+        i0 = max(0, int(round(float(project.get("pad_before", 0.25)) * SAMPLE_RATE)))
+        take = min(total_samples - i0, stereo.shape[0])
+        if take > 0:
+            mix[i0 : i0 + take] += stereo[:take]
+            has_speech = True
+    else:
+        for tinfo, sc in zip(timeline, project.get("scenes", [])):
+            rel = sc.get("audio_file")
+            if not rel:
+                continue
+            wav_path = project_dir / rel
+            if not wav_path.is_file():
+                continue
+            stereo = _read_wav_stereo(wav_path)
+            start_s = float(tinfo["start"]) + float(sc.get("pad_before", 0.25))
+            i0 = max(0, int(round(start_s * SAMPLE_RATE)))
+            take = min(total_samples - i0, stereo.shape[0])
+            if take > 0:
+                mix[i0 : i0 + take] += stereo[:take]
+                has_speech = True
 
     if not has_speech:
         return None, False
@@ -358,8 +493,8 @@ def mux_audio_and_video(
 
     bgm_vol = float(bgm_cfg.get("volume", 0.28))
     duck_db = float(bgm_cfg.get("duck_db", -14.0))
-    fade_in = float(bgm_cfg.get("fade_in", 1.2))
-    fade_out = float(bgm_cfg.get("fade_out", 1.8))
+    fade_in = float(bgm_cfg.get("fade_in", 1.0))
+    fade_out = float(bgm_cfg.get("fade_out", 1.6))
     fade_out_start = max(0.0, total_dur - fade_out)
 
     if narration_wav is not None and bgm_wav is not None:
@@ -429,20 +564,22 @@ def render_project(project_dir: Path) -> dict[str, Any]:
     preset = str(vid_cfg.get("preset", "medium"))
     out_name = vid_cfg.get("output_name", "final_video_60fps.mp4")
 
+    pacing_cfg = PACING_PRESETS.get(project.get("pacing", "dynamic"), PACING_PRESETS["dynamic"])
+    motion_mult = float(pacing_cfg["motion_mult"])
+
     qa_dir = pdir / "qa"
     out_dir = pdir / "output"
     qa_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     status_path = out_dir / "render_status.json"
 
-    write_status(status_path, "running", 0.02, "Loading scenes and building timeline...")
+    write_status(status_path, "running", 0.02, "Loading scenes and kinetic timeline...")
     timeline, total_dur = compute_scene_timeline(project)
     if total_dur <= 0:
         raise RuntimeError("Project contains no scenes.")
 
-    loaded = [LoadedScene(pdir, sc, ti, W, H, FOCAL) for sc, ti in zip(project["scenes"], timeline)]
+    loaded = [LoadedScene(pdir, sc, ti, W, H, FOCAL, motion_mult) for sc, ti in zip(project["scenes"], timeline)]
 
-    # Export subtitles & build compositor
     sub_cfg = project.get("subtitles", {})
     cues = build_global_cues(pdir, project)
     if sub_cfg.get("export_srt", True):
@@ -451,7 +588,6 @@ def render_project(project_dir: Path) -> dict[str, Any]:
         export_ass(cues, W, H, sub_cfg, out_dir / "subtitles.ass")
     sub_comp = SubtitleCompositor(cues, W, H, sub_cfg)
 
-    # Prepare BGM if enabled and missing
     bgm_cfg = project.get("bgm", {})
     bgm_wav: Path | None = None
     if bgm_cfg.get("enabled", True):
@@ -474,8 +610,12 @@ def render_project(project_dir: Path) -> dict[str, Any]:
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdin is not None
 
-    # Sample up to 4 keyframes evenly across total duration
-    qa_indices = {int(n_frames * f): f"{total_dur * f:.1f}s" for f in (0.05, 0.35, 0.65, 0.90)}
+    # Sample 1 midpoint keyframe per scene (up to 6 shots) for visual QA
+    qa_indices: dict[int, str] = {}
+    for ti in timeline[:6]:
+        mid_t = 0.5 * (float(ti["cut_start"]) + float(ti["cut_end"]))
+        idx_k = max(0, min(n_frames - 1, int(round(mid_t * FPS))))
+        qa_indices[idx_k] = f"{ti['id']} @ {mid_t:.1f}s"
     qa_frames: dict[str, np.ndarray] = {}
 
     for idx in range(n_frames):
@@ -491,20 +631,7 @@ def render_project(project_dir: Path) -> dict[str, Any]:
             _, sc_a = active[0]
             _, sc_b = active[1]
             alpha = max(0.0, min(1.0, (t_sec - sc_b.start) / max(0.05, sc_a.overlap_out)))
-            trans = sc_a.transition
-            if trans == "dip_black":
-                if alpha < 0.5:
-                    frame = sc_a.render_at(t_sec - sc_a.start) * (1.0 - alpha * 2.0)
-                else:
-                    frame = sc_b.render_at(t_sec - sc_b.start) * ((alpha - 0.5) * 2.0)
-            elif trans == "zoom_fade":
-                fa = sc_a.render_at(t_sec - sc_a.start, zoom_boost=1.0 + 0.08 * alpha)
-                fb = sc_b.render_at(t_sec - sc_b.start, zoom_boost=1.06 - 0.06 * alpha)
-                frame = fa * (1.0 - alpha) + fb * alpha
-            else:  # crossfade
-                fa = sc_a.render_at(t_sec - sc_a.start)
-                fb = sc_b.render_at(t_sec - sc_b.start)
-                frame = fa * (1.0 - alpha) + fb * alpha
+            frame = blend_transition(sc_a, sc_b, t_sec - sc_a.start, t_sec - sc_b.start, alpha, sc_a.transition)
 
         frame = np.clip(frame * VIGNETTE, 0.0, 1.0)
         frame = sub_comp.overlay_at(frame, t_sec)
@@ -526,7 +653,6 @@ def render_project(project_dir: Path) -> dict[str, Any]:
     narration_wav, _ = build_narration_track(pdir, project, timeline, total_dur)
     mux_audio_and_video(video_tmp, narration_wav, bgm_wav, bgm_cfg, total_dur, final_mp4)
 
-    # Save 4-frame QA keyframe contact sheet
     aspect = W / H
     ch = 640
     cw = max(240, int(round(ch * aspect)))
@@ -538,7 +664,7 @@ def render_project(project_dir: Path) -> dict[str, Any]:
         x, y = pad + i * (cw + pad), pad + hdr
         sheet.paste(im, (x, y))
         draw.rectangle([x - 2, y - 2, x + cw + 1, y + ch + 1], outline=(76, 94, 130), width=2)
-        draw.text((x + 4, pad + 14), f"Frame @ {lbl}", fill=(235, 242, 255))
+        draw.text((x + 4, pad + 14), lbl, fill=(235, 242, 255))
     qa_sheet = qa_dir / "qa_video_keyframes.png"
     sheet.save(qa_sheet)
 

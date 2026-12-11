@@ -19,14 +19,16 @@ from bgm_engine import MOOD_SPECS, prepare_bgm
 from common import (
     CAMERA_PRESETS,
     FX_PRESETS,
+    PACING_PRESETS,
     TRANSITION_PRESETS,
     load_project,
+    probe_media_duration,
     save_project,
     save_secrets,
 )
 from render_video import render_project
 from subtitle_engine import SUBTITLE_STYLES, render_preview_png
-from tts_engine import check_providers, synthesize_scene
+from tts_engine import align_scenes_to_keywords, check_providers, synthesize_continuous_story, synthesize_scene
 
 HTML_PATH = Path(__file__).resolve().parent / "studio_ui.html"
 
@@ -126,6 +128,8 @@ def make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                             "camera_presets": CAMERA_PRESETS,
                             "fx_presets": FX_PRESETS,
                             "transition_presets": TRANSITION_PRESETS,
+                            "pacing_presets": list(PACING_PRESETS.keys()),
+                            "narration_modes": ["continuous", "per_scene"],
                         }
                     )
                 elif path == "/api/render/status":
@@ -168,13 +172,28 @@ def make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/tts/generate":
                     pdir, proj = load_project(state.project_dir)
                     target_scene = body.get("scene")
-                    results = []
-                    for sc in proj.get("scenes", []):
-                        if target_scene and sc.get("id") != target_scene:
-                            continue
-                        results.append(synthesize_scene(pdir, proj, sc))
+                    if proj.get("narration_mode") == "continuous" and not target_scene:
+                        res = synthesize_continuous_story(pdir, proj)
+                        save_project(pdir, proj)
+                        self._send_json({"ok": True, **res, "project": proj})
+                    else:
+                        results = []
+                        for sc in proj.get("scenes", []):
+                            if target_scene and sc.get("id") != target_scene:
+                                continue
+                            results.append(synthesize_scene(pdir, proj, sc))
+                        save_project(pdir, proj)
+                        self._send_json({"ok": True, "results": results, "project": proj})
+                elif path == "/api/tts/align":
+                    pdir, proj = load_project(state.project_dir)
+                    wfile = pdir / (proj.get("words_full_file") or "audio/narration_words.json")
+                    if not wfile.is_file():
+                        raise FileNotFoundError("Generate full narration voice first before syncing keywords.")
+                    words = json.loads(wfile.read_text(encoding="utf-8"))
+                    dur = float(proj.get("audio_full_duration") or probe_media_duration(pdir / "audio" / "narration_full.wav") or 8.0)
+                    aligned = align_scenes_to_keywords(proj, words, dur, float(proj.get("pad_before", 0.25)), float(proj.get("pad_after", 0.65)))
                     save_project(pdir, proj)
-                    self._send_json({"ok": True, "results": results, "project": proj})
+                    self._send_json({"ok": True, "aligned": aligned, "project": proj})
                 elif path == "/api/bgm/generate":
                     pdir, proj = load_project(state.project_dir)
                     res = prepare_bgm(pdir, proj)

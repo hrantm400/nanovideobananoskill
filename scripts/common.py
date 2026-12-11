@@ -21,22 +21,43 @@ ASPECT_RESOLUTIONS: dict[str, tuple[int, int]] = {
 }
 
 DEPTH_TIERS: dict[str, dict[str, float]] = {
-    "low": {"amp_x": 24.0, "amp_y": 8.0, "dolly_z": 36.0, "yaw_deg": -0.9, "pitch_deg": 0.35, "base_zoom": 1.10, "l1_blur": 0.6},
-    "medium": {"amp_x": 44.0, "amp_y": 14.0, "dolly_z": 68.0, "yaw_deg": -1.55, "pitch_deg": 0.55, "base_zoom": 1.15, "l1_blur": 1.0},
-    "high": {"amp_x": 68.0, "amp_y": 22.0, "dolly_z": 105.0, "yaw_deg": -2.2, "pitch_deg": 0.85, "base_zoom": 1.22, "l1_blur": 1.5},
+    "low": {"amp_x": 28.0, "amp_y": 10.0, "dolly_z": 42.0, "yaw_deg": -1.1, "pitch_deg": 0.4, "base_zoom": 1.12, "l1_blur": 0.6},
+    "medium": {"amp_x": 52.0, "amp_y": 18.0, "dolly_z": 86.0, "yaw_deg": -1.85, "pitch_deg": 0.7, "base_zoom": 1.16, "l1_blur": 1.0},
+    "high": {"amp_x": 78.0, "amp_y": 28.0, "dolly_z": 125.0, "yaw_deg": -2.5, "pitch_deg": 1.0, "base_zoom": 1.24, "l1_blur": 1.5},
+}
+
+PACING_PRESETS: dict[str, dict[str, float]] = {
+    "chill": {"target_beat_sec": 4.8, "transition_sec": 0.65, "motion_mult": 0.75},
+    "dynamic": {"target_beat_sec": 2.3, "transition_sec": 0.38, "motion_mult": 1.15},
+    "hyper": {"target_beat_sec": 1.5, "transition_sec": 0.26, "motion_mult": 1.45},
 }
 
 CAMERA_PRESETS = [
-    "cinematic_sweep",
-    "dolly_in",
-    "dolly_out",
+    "punch_dolly_in",
+    "punch_dolly_out",
+    "whip_pan_left",
+    "whip_pan_right",
+    "crane_up",
+    "crane_down",
     "orbit_left",
     "orbit_right",
-    "gentle_float",
+    "cinematic_sweep",
+    "handheld_alive",
 ]
 
 FX_PRESETS = ["fairy_motes", "petals", "embers", "stars", "rain", "none"]
-TRANSITION_PRESETS = ["crossfade", "dip_black", "zoom_fade", "cut"]
+
+TRANSITION_PRESETS = [
+    "zoom_punch",
+    "whip_left",
+    "whip_right",
+    "whip_up",
+    "light_leak",
+    "zoom_fade",
+    "crossfade",
+    "dip_black",
+    "cut",
+]
 
 
 def load_env_files(project_dir: Path | None = None) -> dict[str, str]:
@@ -162,14 +183,60 @@ def convert_to_wav_48k(src: Path, dst: Path) -> Path:
 
 
 def compute_scene_timeline(project: dict[str, Any]) -> tuple[list[dict[str, Any]], float]:
-    """Compute exact start/end times and overlap durations for all scenes."""
+    """Compute exact start/end times and transition overlap durations for all scenes."""
     scenes = project.get("scenes", [])
+    if not scenes:
+        return [], 0.0
+
+    pacing_name = project.get("pacing", "dynamic")
+    pacing_cfg = PACING_PRESETS.get(pacing_name, PACING_PRESETS["dynamic"])
+    default_trans_dur = float(pacing_cfg["transition_sec"])
+    narration_mode = project.get("narration_mode", "per_scene")
+
+    has_explicit_beats = narration_mode == "continuous" and all(
+        "start_time" in sc and "end_time" in sc and float(sc["end_time"]) > float(sc["start_time"])
+        for sc in scenes
+    )
+
     timeline: list[dict[str, Any]] = []
+    if has_explicit_beats:
+        for idx, sc in enumerate(scenes):
+            cut_start = float(sc["start_time"])
+            cut_end = float(sc["end_time"])
+            trans_type = sc.get("transition", "zoom_punch")
+            raw_td = float(sc.get("transition_duration", default_trans_dur))
+            if idx == len(scenes) - 1 or trans_type == "cut":
+                overlap = 0.0
+            else:
+                next_span = float(scenes[idx + 1]["end_time"]) - float(scenes[idx + 1]["start_time"])
+                cur_span = cut_end - cut_start
+                overlap = max(0.0, min(raw_td, cur_span * 0.45, next_span * 0.45))
+
+            half_in = 0.0 if idx == 0 else timeline[idx - 1]["overlap_out"] * 0.5
+            half_out = overlap * 0.5
+            eff_start = max(0.0, cut_start - half_in)
+            eff_end = cut_end + half_out
+            timeline.append(
+                {
+                    "index": idx,
+                    "id": sc.get("id", f"scene_{idx + 1:02d}"),
+                    "start": round(eff_start, 4),
+                    "end": round(eff_end, 4),
+                    "cut_start": round(cut_start, 4),
+                    "cut_end": round(cut_end, 4),
+                    "duration": round(eff_end - eff_start, 4),
+                    "transition": trans_type,
+                    "overlap_out": round(overlap, 4),
+                }
+            )
+        total_duration = float(scenes[-1]["end_time"])
+        return timeline, round(total_duration, 4)
+
     cursor = 0.0
     for idx, sc in enumerate(scenes):
         dur = max(1.0, float(sc.get("duration", 5.0)))
         trans_type = sc.get("transition", "crossfade")
-        trans_dur = float(sc.get("transition_duration", 0.6))
+        trans_dur = float(sc.get("transition_duration", default_trans_dur))
         if idx == len(scenes) - 1 or trans_type == "cut":
             overlap = 0.0
         else:
@@ -182,6 +249,8 @@ def compute_scene_timeline(project: dict[str, Any]) -> tuple[list[dict[str, Any]
                 "id": sc.get("id", f"scene_{idx + 1:02d}"),
                 "start": round(start, 4),
                 "end": round(end, 4),
+                "cut_start": round(start, 4),
+                "cut_end": round(end - overlap * 0.5, 4),
                 "duration": round(dur, 4),
                 "transition": trans_type,
                 "overlap_out": round(overlap, 4),

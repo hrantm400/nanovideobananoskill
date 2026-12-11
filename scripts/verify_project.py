@@ -64,22 +64,22 @@ def verify_scene(project_dir: Path, scene: dict[str, Any]) -> tuple[dict[str, An
     ch = 420
     cw = max(200, int(round(ch * aspect)))
     pad, hdr = 16, 40
-    cols = len(imgs) + 1
-    row_img = Image.new("RGB", (pad + cols * (cw + pad), pad + hdr + ch + pad), (12, 15, 24))
+    panels = imgs + ([comp] if len(imgs) > 1 else [])
+    row_img = Image.new("RGB", (pad + len(panels) * (cw + pad), pad + hdr + ch + pad), (12, 15, 24))
     draw = ImageDraw.Draw(row_img)
     chk = make_checkerboard(cw, ch, cell=12)
 
-    for i, im in enumerate(imgs + [comp]):
+    for i, im in enumerate(panels):
         thumb = im.resize((cw, ch), Image.LANCZOS)
-        shown = Image.alpha_composite(chk.copy(), thumb).convert("RGB") if 0 < i < len(imgs) else thumb.convert("RGB")
+        is_comp = len(imgs) > 1 and i == len(imgs)
+        shown = Image.alpha_composite(chk.copy(), thumb).convert("RGB") if (0 < i < len(imgs)) else thumb.convert("RGB")
         x, y = pad + i * (cw + pad), pad + hdr
         row_img.paste(shown, (x, y))
-        is_comp = i == len(imgs)
         draw.rectangle([x - 2, y - 2, x + cw + 1, y + ch + 1], outline=(245, 200, 75) if is_comp else (70, 84, 114), width=2)
         title = f"{sc_id} · Composite" if is_comp else f"{sc_id}/{files[i].stem} ({report[i]['mode']})"
         draw.text((x + 4, pad + 12), title, fill=(235, 242, 255))
 
-    return {"scene_id": sc_id, "ok": all(r["warning"] is None for r in report), "base_size": list(base_size), "layers": report}, row_img
+    return {"scene_id": sc_id, "ok": all(r["warning"] is None for r in report), "layer_count": len(imgs), "base_size": list(base_size), "layers": report}, row_img
 
 
 def main() -> None:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-provider TTS synthesis engine with word-level timestamp extraction."""
+"""Multi-provider TTS synthesis engine with continuous keyword-synced shot alignment."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from common import (
+    PACING_PRESETS,
     convert_to_wav_48k,
     get_secret,
     load_project,
@@ -428,6 +429,165 @@ def synthesize_qwen3_tts(
     raise RuntimeError("qwen3-tts requires QWEN_TTS_URL (local OpenAI-compatible server) or qwen-tts installed.")
 
 
+def _synthesize_text(
+    project_dir: Path,
+    project: dict[str, Any],
+    text: str,
+    out_wav: Path,
+    provider_override: str = "",
+    voice_override: str = "",
+    instruct_override: str = "",
+) -> list[dict[str, Any]]:
+    tts_cfg = project.get("tts", {})
+    provider = provider_override or tts_cfg.get("provider", "edge-tts")
+    voice = voice_override or tts_cfg.get("voice", "")
+    language = tts_cfg.get("language", project.get("language", "ru"))
+    rate = tts_cfg.get("rate", "+0%")
+    pitch = tts_cfg.get("pitch", "+0Hz")
+    model = tts_cfg.get("model", "")
+    instruct = instruct_override or tts_cfg.get("instruct", "")
+    endpoint = tts_cfg.get("endpoint") or get_secret("QWEN_TTS_URL", project_dir)
+
+    if provider == "edge-tts":
+        return synthesize_edge_tts(text, voice, rate, pitch, out_wav)
+    if provider == "elevenlabs":
+        return synthesize_elevenlabs(text, voice, model, get_secret("ELEVENLABS_API_KEY", project_dir), out_wav)
+    if provider == "gemini-tts":
+        return synthesize_gemini_tts(text, voice, model, get_secret("GEMINI_API_KEY", project_dir), out_wav)
+    if provider == "kittentts":
+        return synthesize_kittentts(text, voice, out_wav)
+    if provider == "kokoro":
+        return synthesize_kokoro(text, voice, language, out_wav)
+    if provider == "qwen3-tts":
+        return synthesize_qwen3_tts(text, voice, language, instruct, endpoint, out_wav)
+    raise ValueError(f"Unsupported TTS provider: {provider}")
+
+
+def _norm_token(tok: str) -> str:
+    return re.sub(r"[^\wа-яА-ЯёЁ]", "", tok.lower()).replace("ё", "е")
+
+
+def align_scenes_to_keywords(
+    project: dict[str, Any],
+    words: list[dict[str, Any]],
+    audio_dur: float,
+    pad_before: float = 0.25,
+    pad_after: float = 0.65,
+    lead_sec: float = 0.12,
+) -> list[dict[str, Any]]:
+    """Snap scene boundaries cleanly to spoken trigger keywords or natural phrase beats."""
+    scenes = project.get("scenes", [])
+    if not scenes:
+        return []
+    total_video_dur = max(3.0, audio_dur + pad_before + pad_after)
+    n_scenes = len(scenes)
+    if n_scenes == 1:
+        scenes[0]["start_time"] = 0.0
+        scenes[0]["end_time"] = round(total_video_dur, 4)
+        scenes[0]["duration"] = round(total_video_dur, 4)
+        return [{"scene_id": scenes[0]["id"], "trigger_word": scenes[0].get("trigger_word", ""), "start": 0.0, "end": round(total_video_dur, 4)}]
+
+    cuts: list[float] = [0.0]
+    word_cursor = 0
+    pacing_cfg = PACING_PRESETS.get(project.get("pacing", "dynamic"), PACING_PRESETS["dynamic"])
+    ideal_step = total_video_dur / n_scenes
+
+    for idx in range(1, n_scenes):
+        sc = scenes[idx]
+        trig = _norm_token(sc.get("trigger_word", ""))
+        matched_t: float | None = None
+        if trig and words:
+            prefix = trig[: max(3, len(trig) - 1)]
+            for wi in range(word_cursor, len(words)):
+                wt = _norm_token(words[wi]["word"])
+                if not wt:
+                    continue
+                if wt == trig or (len(prefix) >= 3 and wt.startswith(prefix)):
+                    matched_t = max(cuts[-1] + 0.9, pad_before + float(words[wi]["start"]) - lead_sec)
+                    word_cursor = wi + 1
+                    break
+
+        if matched_t is None and words:
+            target_t = max(cuts[-1] + 0.9, idx * ideal_step)
+            best_wi = min(
+                range(word_cursor, len(words)),
+                key=lambda i: abs((pad_before + float(words[i]["start"])) - target_t),
+                default=word_cursor,
+            )
+            matched_t = max(cuts[-1] + 0.9, pad_before + float(words[best_wi]["start"]) - lead_sec)
+            sc["trigger_word"] = _norm_token(words[best_wi]["word"])
+            word_cursor = min(len(words) - 1, best_wi + 1)
+        elif matched_t is None:
+            matched_t = max(cuts[-1] + 0.9, idx * max(1.2, min(ideal_step, pacing_cfg["target_beat_sec"])))
+
+        max_allowed = total_video_dur - (n_scenes - idx) * 0.9
+        cuts.append(round(min(matched_t, max(cuts[-1] + 0.9, max_allowed)), 4))
+
+    cuts.append(round(total_video_dur, 4))
+    summary = []
+    for idx, sc in enumerate(scenes):
+        sc["start_time"] = cuts[idx]
+        sc["end_time"] = cuts[idx + 1]
+        sc["duration"] = round(cuts[idx + 1] - cuts[idx], 4)
+        summary.append(
+            {
+                "scene_id": sc["id"],
+                "trigger_word": sc.get("trigger_word", ""),
+                "start": sc["start_time"],
+                "end": sc["end_time"],
+                "duration": sc["duration"],
+            }
+        )
+    return summary
+
+
+def synthesize_continuous_story(project_dir: Path, project: dict[str, Any]) -> dict[str, Any]:
+    """Synthesize full story in one seamless pass and align all scene cuts to keywords."""
+    scenes = project.get("scenes", [])
+    story = (project.get("story") or "").strip()
+    if not story:
+        story = " ".join((sc.get("narration") or "").strip() for sc in scenes if (sc.get("narration") or "").strip())
+        project["story"] = story
+
+    tts_cfg = project.get("tts", {})
+    provider = tts_cfg.get("provider", "edge-tts")
+    audio_dir = project_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    wav_rel = "audio/narration_full.wav"
+    words_rel = "audio/narration_words.json"
+    out_wav = project_dir / wav_rel
+    out_words = project_dir / words_rel
+
+    pad_before = float(project.get("pad_before", 0.25))
+    pad_after = float(project.get("pad_after", 0.65))
+
+    if not story or provider == "none":
+        est_dur = sum(max(1.5, float(sc.get("duration", 2.4))) for sc in scenes)
+        words = estimate_word_timings(story, max(1.0, est_dur - pad_before - pad_after))
+        out_words.write_text(json.dumps(words, ensure_ascii=False, indent=2), encoding="utf-8")
+        project["audio_full_file"] = ""
+        project["audio_full_duration"] = 0.0
+        project["words_full_file"] = words_rel
+        aligned = align_scenes_to_keywords(project, words, max(1.0, est_dur - pad_before - pad_after), pad_before, pad_after)
+        return {"mode": "continuous", "provider": provider, "silent": True, "words": len(words), "scenes": aligned}
+
+    words = _synthesize_text(project_dir, project, story, out_wav)
+    audio_dur = round(probe_media_duration(out_wav), 4)
+    out_words.write_text(json.dumps(words, ensure_ascii=False, indent=2), encoding="utf-8")
+    project["audio_full_file"] = wav_rel
+    project["audio_full_duration"] = audio_dur
+    project["words_full_file"] = words_rel
+    aligned = align_scenes_to_keywords(project, words, audio_dur, pad_before=pad_before, pad_after=pad_after)
+    return {
+        "mode": "continuous",
+        "provider": provider,
+        "audio_file": wav_rel,
+        "audio_duration": audio_dur,
+        "words": len(words),
+        "scenes": aligned,
+    }
+
+
 def synthesize_scene(
     project_dir: Path,
     project: dict[str, Any],
@@ -435,14 +595,6 @@ def synthesize_scene(
 ) -> dict[str, Any]:
     tts_cfg = project.get("tts", {})
     provider = scene.get("tts_provider") or tts_cfg.get("provider", "edge-tts")
-    voice = scene.get("tts_voice") or tts_cfg.get("voice", "")
-    language = tts_cfg.get("language", project.get("language", "ru"))
-    rate = tts_cfg.get("rate", "+0%")
-    pitch = tts_cfg.get("pitch", "+0Hz")
-    model = tts_cfg.get("model", "")
-    instruct = scene.get("tts_instruct") or tts_cfg.get("instruct", "")
-    endpoint = tts_cfg.get("endpoint") or get_secret("QWEN_TTS_URL", project_dir)
-
     text = (scene.get("narration") or "").strip()
     sc_id = scene["id"]
     audio_dir = project_dir / "audio"
@@ -453,8 +605,8 @@ def synthesize_scene(
     out_words = project_dir / words_rel
 
     if not text or provider == "none":
-        dur = max(float(scene.get("min_duration", 4.0)), float(scene.get("duration", 5.0)))
-        words = estimate_word_timings(text, max(0.5, dur - float(scene.get("pad_before", 0.35)) - float(scene.get("pad_after", 0.55))))
+        dur = max(float(scene.get("min_duration", 2.2)), float(scene.get("duration", 4.0)))
+        words = estimate_word_timings(text, max(0.5, dur - float(scene.get("pad_before", 0.25)) - float(scene.get("pad_after", 0.4))))
         out_words.write_text(json.dumps(words, ensure_ascii=False, indent=2), encoding="utf-8")
         scene["audio_file"] = ""
         scene["audio_duration"] = 0.0
@@ -462,25 +614,20 @@ def synthesize_scene(
         scene["duration"] = round(dur, 3)
         return {"scene_id": sc_id, "provider": provider, "duration": scene["duration"], "words": len(words), "silent": True}
 
-    if provider == "edge-tts":
-        words = synthesize_edge_tts(text, voice, rate, pitch, out_wav)
-    elif provider == "elevenlabs":
-        words = synthesize_elevenlabs(text, voice, model, get_secret("ELEVENLABS_API_KEY", project_dir), out_wav)
-    elif provider == "gemini-tts":
-        words = synthesize_gemini_tts(text, voice, model, get_secret("GEMINI_API_KEY", project_dir), out_wav)
-    elif provider == "kittentts":
-        words = synthesize_kittentts(text, voice, out_wav)
-    elif provider == "kokoro":
-        words = synthesize_kokoro(text, voice, language, out_wav)
-    elif provider == "qwen3-tts":
-        words = synthesize_qwen3_tts(text, voice, language, instruct, endpoint, out_wav)
-    else:
-        raise ValueError(f"Unsupported TTS provider: {provider}")
+    words = _synthesize_text(
+        project_dir,
+        project,
+        text,
+        out_wav,
+        provider_override=scene.get("tts_provider", ""),
+        voice_override=scene.get("tts_voice", ""),
+        instruct_override=scene.get("tts_instruct", ""),
+    )
 
     audio_dur = round(probe_media_duration(out_wav), 4)
-    pad_before = float(scene.get("pad_before", 0.35))
-    pad_after = float(scene.get("pad_after", 0.55))
-    min_dur = float(scene.get("min_duration", 3.5))
+    pad_before = float(scene.get("pad_before", 0.25))
+    pad_after = float(scene.get("pad_after", 0.45))
+    min_dur = float(scene.get("min_duration", 2.2))
     scene["audio_file"] = wav_rel
     scene["audio_duration"] = audio_dur
     scene["words_file"] = words_rel
@@ -499,7 +646,8 @@ def synthesize_scene(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Multi-provider TTS engine for NanoVideoBanano.")
     parser.add_argument("--project", help="Path to project directory containing project.json")
-    parser.add_argument("--scene", default=None, help="Synthesize only this scene ID")
+    parser.add_argument("--scene", default=None, help="Synthesize only this scene ID (per-scene mode)")
+    parser.add_argument("--align-only", action="store_true", help="Re-align scene cuts to existing narration_words.json")
     parser.add_argument("--check", action="store_true", help="Print provider availability & voices JSON")
     args = parser.parse_args()
 
@@ -512,6 +660,23 @@ def main() -> None:
         raise SystemExit("Provide --project <dir> or --check.")
 
     pdir, project = load_project(Path(args.project))
+    if args.align_only:
+        words_path = pdir / (project.get("words_full_file") or "audio/narration_words.json")
+        if not words_path.is_file():
+            raise SystemExit(f"Words file not found: {words_path}")
+        words = json.loads(words_path.read_text(encoding="utf-8"))
+        dur = float(project.get("audio_full_duration") or probe_media_duration(pdir / "audio" / "narration_full.wav") or 8.0)
+        aligned = align_scenes_to_keywords(project, words, dur, float(project.get("pad_before", 0.25)), float(project.get("pad_after", 0.65)))
+        save_project(pdir, project)
+        print(json.dumps({"ok": True, "aligned": aligned}, ensure_ascii=False, indent=2))
+        return
+
+    if project.get("narration_mode", "per_scene") == "continuous" and not args.scene:
+        res = synthesize_continuous_story(pdir, project)
+        save_project(pdir, project)
+        print(json.dumps({"ok": True, **res}, ensure_ascii=False, indent=2))
+        return
+
     results = []
     for sc in project.get("scenes", []):
         if args.scene and sc.get("id") != args.scene:
